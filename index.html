@@ -166,6 +166,10 @@
   .res .name { font-weight: 600; font-size: 15px; }
   .res .meta { font-size: 12.5px; color: var(--ink-2); }
   .res .kcal { font: 700 14px var(--display); color: var(--ink-2); white-space: nowrap; }
+  .res .go, .entry .go { flex: 0 0 auto; font-size: 13px; font-weight: 700; color: var(--surface); background: var(--ink); border-radius: 999px; padding: 4px 11px; }
+  .res .kcal small { font-weight: 600; font-size: 11px; color: var(--ink-3); }
+  .res { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .res:active { background: var(--fill); }
   .tag { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 6px; background: var(--fill); color: var(--ink-2); }
   .amount { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 14px; }
   .amount h3 { margin: 0 0 2px; font: 700 18px/1.25 var(--display); }
@@ -315,6 +319,10 @@ let batches = local.get("batches", { items: [] });
 let health = local.get("health", null);
 let habits = local.get("habits", null);
 let USDA = null;                              // loaded on first search
+/* Cookbook recipes, so a recipe you eat can be logged again from here,
+   with the macros of how you actually make it (its scale and portions). */
+let cookRecipes = local.get("cookrecipes", []);
+let cookPlan = local.get("cookplan", {});
 let ui = Object.assign({ view: "today", day: today() }, local.get("ui", {}));
 if (ui.day > today()) ui.day = today();
 let sheet = null;                              // the add panel's state
@@ -462,12 +470,49 @@ async function lookupBarcode(code) {
   return r && r.status === 1 && r.product ? fromOFF(Object.assign({ code }, r.product)) : null;
 }
 
+/* ---------- Cookbook recipes ---------- */
+async function loadCookbook(custom) {
+  try {
+    const d = await fetch("https://noremac07h.github.io/atticus-cookbook/recipes.json", { cache: "no-cache" }).then(r => r.json());
+    const byId = new Map((d.recipes || []).map(r => [r.id, r]));
+    Object.entries((custom && custom.items) || {}).forEach(([id, r]) => byId.set(id, Object.assign({}, byId.get(id) || {}, r, { id })));
+    const hidden = new Set((custom && custom.hidden) || []);
+    cookRecipes = [...byId.values()].filter(r => r.name && !hidden.has(r.id)).map(r => ({ id: r.id, name: r.name, meal: r.meal, servings: r.servings || 1, base: r.base,
+      per: Object.fromEntries(KEYS.map(k => [k, (r[k] || 0)])), veg: r.veg ? { d: r.veg.d || {}, fz: r.veg.fz ? r.veg.fz.d || r.veg.d || {} : null } : null }));
+    local.set("cookrecipes", cookRecipes);
+    if (sheet && sheet.mode === "search" && !sheet.pick) runSearch();
+  } catch (e) { /* offline: keep the last copy */ }
+}
+/* one portion as you make it: per-serving (with its veg) × servings × scale ÷ portions */
+function recipePortion(r) {
+  const scale = (cookPlan.scale || {})[r.id] || 1;
+  const portions = (cookPlan.portions || {})[r.id] || Math.max(1, Math.round(r.servings * scale));
+  const veg = r.veg ? (cookPlan.veg === "frozen" && r.veg.fz ? r.veg.fz : r.veg.d) : {};
+  const per = {};
+  KEYS.forEach(k => { const v = ((r.per[k] || 0) + (veg[k] || 0)) * r.servings * scale / portions; per[k] = k === "kcal" ? Math.round(v) : r1(v); });
+  return { per, scale, portions };
+}
+const latestBatchFor = id => (batches.items || []).filter(b => b.recipe === id && !b.gone).sort((a, b) => a.cooked < b.cooked ? 1 : -1)[0];
+/* the recipes you're actually eating: in the fridge, this week, cooked lately, favourites */
+function myRecipes() {
+  const recent = new Set((batches.items || []).slice(-20).map(b => b.recipe));
+  const picked = new Set(cookPlan.picked || []), favs = new Set(cookPlan.favs || []);
+  const rank = r => { const b = latestBatchFor(r.id); return (b && leftIn(b) > 0 ? 8 : 0) + (picked.has(r.id) ? 4 : 0) + (recent.has(r.id) ? 2 : 0) + (favs.has(r.id) ? 1 : 0); };
+  return cookRecipes.map(r => [rank(r), r]).filter(x => x[0] > 0).sort((a, b) => b[0] - a[0]).map(x => x[1]);
+}
+function recipeFood(r) {
+  const b = latestBatchFor(r.id);
+  if (b && leftIn(b) > 0) return Object.assign({ src: "batch" }, b);   // from the batch in the fridge: counts it down
+  const p = recipePortion(r);
+  return { src: "recipe", id: "recipe-" + r.id, recipe: r.id, name: r.name, per: p.per, note: p.scale !== 1 || (cookPlan.portions || {})[r.id] ? `as you make it: ×${p.scale}, ${p.portions} portion${p.portions === 1 ? "" : "s"}` : `${p.portions} portion${p.portions === 1 ? "" : "s"} a batch` };
+}
+
 /* ---------- entries from a chosen food and amount ---------- */
 function makeEntry(food, amt, meal) {
   const e = { id: uid("e"), t: (d => String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"))(new Date()), meal, name: food.name };
   if (food.brand) e.brand = food.brand;
-  if (food.src === "batch") {
-    Object.assign(e, { kind: "batch", batch: food.id, recipe: food.recipe, portions: amt.portions });
+  if (food.src === "batch" || food.src === "recipe") {
+    Object.assign(e, food.src === "batch" ? { kind: "batch", batch: food.id, recipe: food.recipe, portions: amt.portions } : { kind: "recipe", recipe: food.recipe, portions: amt.portions });
     KEYS.forEach(k => e[k] = r1((food.per[k] || 0) * amt.portions));
   } else if (food.src === "quick") {
     Object.assign(e, { kind: "quick" }); KEYS.forEach(k => e[k] = r1(+food.per[k] || 0));
@@ -579,7 +624,15 @@ function historyView() {
 function foodsView() {
   const items = (foods.items || []).slice().sort((a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || a.name.localeCompare(b.name));
   const hName = link => { if (!link || !habits) return ""; const [hid, pid] = link.split(":"); const h = (habits.habits || []).find(x => x.id === hid); if (!h) return ""; const part = pid && (h.parts || []).find(p => p.id === pid); return h.name + (part ? " (" + part.label + ")" : ""); };
-  let h = `<div class="sect"><h2>My foods</h2><span class="sub">scanned and typed labels, saved for one-tap logging</span><button class="act" data-open="new">New food</button></div>`;
+  const mine = myRecipes();
+  let h = "";
+  if (mine.length) h += `<div class="sect"><h2>Your recipes</h2><span class="sub">from the Cookbook, at the size you make them</span></div><div class="card">` + mine.map(r => {
+      const f = recipeFood(r), b = f.src === "batch";
+      return `<div class="entry" data-pick-recipe="${esc(r.id)}" data-direct="1"><div class="main"><div class="name">${esc(r.name)}</div>
+        <div class="meta"><span>${b ? `${leftIn(f)} of ${f.portions} left in the fridge` : esc(f.note)}</span><span class="p">P ${fmt(f.per.p)}</span><span class="c">C ${fmt(f.per.c)}</span><span class="f">F ${fmt(f.per.f)}</span><span class="fb">Fib ${r1(f.per.fib || 0)}</span></div></div>
+        <span class="kcal">${fmt(f.per.kcal)}</span><span class="go">Log</span></div>`;
+    }).join("") + `</div>`;
+  h += `<div class="sect"><h2>My foods</h2><span class="sub">scanned and typed labels, saved for one-tap logging</span><button class="act" data-open="new">New food</button></div>`;
   if (!items.length) return h + `<div class="card"><div class="empty">Scan a barcode or add a label and it's saved here. Psyllium husk: scan your tub, then link it to its habit so logging it ticks the habit too.</div></div>`;
   return h + `<div class="card">` + items.map(f => `<div class="entry" data-edit="${f.id}"><div class="main"><div class="name">${f.fav ? "★ " : ""}${esc(f.name)}</div>
     <div class="meta"><span>${f.brand ? esc(f.brand) + ", " : ""}per 100 g: ${fmt(f.per100.kcal || 0)} kcal</span><span class="p">P ${r1(f.per100.p || 0)}</span><span class="fb">Fib ${r1(f.per100.fib || 0)}</span>${f.serving ? `<span>serving ${esc(f.serving.label)} = ${f.serving.g} g</span>` : ""}${f.habit ? `<span>ticks ${esc(hName(f.habit))}</span>` : ""}</div></div>
@@ -604,7 +657,7 @@ function settingsView() {
 
 /* ---------- the add panel ---------- */
 function openSheet(mode, extra = {}) {
-  sheet = Object.assign({ mode, meal: extra.meal || (ui.day === today() ? mealNow() : "snack"), q: "", results: null, off: null, pick: null, amt: null }, extra);
+  sheet = Object.assign({ mode, meal: extra.meal || (ui.day === today() ? mealNow() : "snack"), q: "", results: null, off: [], offLoading: false, pick: null, amt: null }, extra);
   if (mode === "search") loadUSDA().then(() => { if (sheet && sheet.q) runSearch(); });
   renderSheet();
   if (mode === "scan") startScan();
@@ -616,27 +669,35 @@ function runSearch() {
   const q = sheet.q.trim().toLowerCase();
   const mine = (foods.items || []).filter(f => !q || (f.name + " " + (f.brand || "")).toLowerCase().includes(q)).slice(0, 8);
   const fr = fridge().filter(b => !q || b.name.toLowerCase().includes(q));
-  sheet.results = { fridge: fr, mine, usda: q.length >= 2 ? searchUSDA(q) : [] };
-  renderResults();
-  if (q.length >= 3) { sheet.off = "loading"; renderResults(); searchOFF(q, r => { if (!sheet) return; sheet.off = r; renderResults(); }); } else { sheet.off = null; }
+  const words = q.split(/\s+/).filter(Boolean);
+  const eating = myRecipes().map(r => r.id);
+  const recipes = (q ? cookRecipes.filter(r => words.every(w => r.name.toLowerCase().includes(w))) : myRecipes())
+    .filter(r => !fr.some(b => b.recipe === r.id)).sort((a, b) => (eating.indexOf(a.id) < 0) - (eating.indexOf(b.id) < 0)).slice(0, 6);
+  sheet.results = { fridge: fr, recipes, mine, usda: q.length >= 2 ? searchUSDA(q) : [] };
+  // brands from the last search stay up while the new one loads, so the list doesn't jump under your finger
+  if (q.length >= 3) { sheet.offLoading = true; renderResults(); searchOFF(q, r => { if (!sheet) return; sheet.offLoading = false; sheet.off = r; renderResults(); }); }
+  else { sheet.off = []; sheet.offLoading = false; renderResults(); }
 }
 function resRow(f, kind) {
-  if (kind === "batch") return `<button class="res" data-pick-batch="${f.id}"><div class="main"><div class="name">${esc(f.name)}</div><div class="meta">cooked ${esc(dayLabel(f.cooked))}, ${leftIn(f)} of ${f.portions} left</div></div><span class="kcal">${fmt(f.per.kcal)} / portion</span><span class="tag">Cookbook</span></button>`;
+  if (kind === "recipe") { const rf = recipeFood(f); return `<button class="res" data-pick-recipe="${esc(f.id)}"><div class="main"><div class="name">${esc(f.name)}</div><div class="meta">${esc(rf.note || "")}</div></div><span class="kcal">${fmt(rf.per.kcal)} / portion</span><span class="tag">Recipe</span><span class="go">Add</span></button>`; }
+  if (kind === "batch") return `<button class="res" data-pick-batch="${f.id}"><div class="main"><div class="name">${esc(f.name)}</div><div class="meta">cooked ${esc(dayLabel(f.cooked))}, ${leftIn(f)} of ${f.portions} left</div></div><span class="kcal">${fmt(f.per.kcal)} / portion</span><span class="tag">In the fridge</span><span class="go">Add</span></button>`;
   const per = f.per100 || {};
-  return `<button class="res" data-pick="${esc(f.id)}"><div class="main"><div class="name">${esc(f.name)}</div><div class="meta">${f.brand ? esc(f.brand) + ", " : ""}per 100 g: P ${r1(per.p || 0)}, C ${r1(per.c || 0)}, F ${r1(per.f || 0)}, fibre ${r1(per.fib || 0)}</div></div><span class="kcal">${fmt(per.kcal || 0)}</span>${kind === "mine" ? '<span class="tag">Mine</span>' : kind === "off" ? '<span class="tag">Brand</span>' : ""}</button>`;
+  return `<button class="res" data-pick="${esc(f.id)}"><div class="main"><div class="name">${esc(f.name)}</div><div class="meta">${f.brand ? esc(f.brand) + ", " : ""}per 100 g: P ${r1(per.p || 0)}, C ${r1(per.c || 0)}, F ${r1(per.f || 0)}, fibre ${r1(per.fib || 0)}</div></div><span class="kcal">${fmt(per.kcal || 0)}<small> /100 g</small></span>${kind === "mine" ? '<span class="tag">Mine</span>' : kind === "off" ? '<span class="tag">Brand</span>' : ""}<span class="go">Add</span></button>`;
 }
 function renderResults() {
   const box = document.getElementById("results"); if (!box || !sheet || !sheet.results) return;
   const r = sheet.results;
   let h = "";
-  if (r.fridge.length) h += `<div class="group-t">In the fridge (Cookbook)</div>` + r.fridge.map(b => resRow(b, "batch")).join("");
+  if (r.fridge.length) h += `<div class="group-t">In the fridge</div>` + r.fridge.map(b => resRow(b, "batch")).join("");
+  if (r.recipes.length) h += `<div class="group-t">${sheet.q ? "Recipes" : "Recipes you're eating"}</div>` + r.recipes.map(x => resRow(x, "recipe")).join("");
   if (r.mine.length) h += `<div class="group-t">My foods</div>` + r.mine.map(f => resRow(f, "mine")).join("");
   if (r.usda.length) h += `<div class="group-t">Basic foods</div>` + r.usda.map(f => resRow(f, "usda")).join("");
-  if (sheet.off === "loading") h += `<div class="group-t">Brands</div><p class="note">Searching Open Food Facts…</p>`;
-  else if (Array.isArray(sheet.off) && sheet.off.length) h += `<div class="group-t">Brands (Open Food Facts)</div>` + sheet.off.map(f => resRow(f, "off")).join("");
+  if (Array.isArray(sheet.off) && sheet.off.length) h += `<div class="group-t">Brands (Open Food Facts)${sheet.offLoading ? " · updating…" : ""}</div>` + sheet.off.map(f => resRow(f, "off")).join("");
+  else if (sheet.offLoading) h += `<div class="group-t">Brands</div><p class="note">Searching Open Food Facts…</p>`;
   else if (sheet.off === null && sheet.q.trim().length >= 3) h += `<p class="note">Brand search isn't reachable right now; basic foods still work.</p>`;
+  else if (sheet.q.trim().length >= 3 && !sheet.offLoading) h += `<p class="note">No brands found. Try other words (e.g. “corn flakes”), or scan the barcode.</p>`;
   if (!h) h = `<p class="note">${sheet.q ? "Nothing yet. Try fewer words, or scan the barcode." : "Type a food, e.g. “chicken breast”, “basmati”, “Tesco Greek yoghurt”."}</p>`;
-  box.innerHTML = h;
+  if (box.dataset.html !== h) { box.innerHTML = h; box.dataset.html = h; }   // only redraw when something changed
 }
 function findFood(id) {
   if (sheet && sheet.cache && sheet.cache[id]) return sheet.cache[id];
@@ -647,7 +708,7 @@ function findFood(id) {
 }
 function pickFood(food) {
   sheet.pick = food;
-  if (food.src === "batch") sheet.amt = { portions: 1 };
+  if (food.src === "batch" || food.src === "recipe") sheet.amt = { portions: 1 };
   else { const def = food.serving ? food.serving : food.portions && food.portions[0] ? { label: food.portions[0][0], g: food.portions[0][1] } : { label: "", g: 100 };
          sheet.amt = { grams: def.g, label: def.label }; }
   renderSheet();
@@ -655,9 +716,9 @@ function pickFood(food) {
 function amountPanel() {
   const f = sheet.pick, a = sheet.amt;
   const e = makeEntry(f, a, sheet.meal);
-  const presets = f.src === "batch" ? [] : [].concat(f.serving ? [[f.serving.label, f.serving.g]] : [], f.portions || [], [["100 g", 100]]).slice(0, 5);
-  return `<div class="amount"><h3>${esc(f.name)}</h3><div class="src">${f.src === "batch" ? "Cooked " + esc(dayLabel(f.cooked)) + ", " + leftIn(f) + " left" : f.brand ? esc(f.brand) : f.src === "usda" ? "USDA basic food" : f.src === "off" ? "Open Food Facts" : "My food"}</div>
-    <div class="amt-row">${f.src === "batch" ? `<input type="number" min="0.5" step="0.5" data-amt="portions" value="${a.portions}"> portion${a.portions === 1 ? "" : "s"}`
+  const presets = f.src === "batch" || f.src === "recipe" ? [] : [].concat(f.serving ? [[f.serving.label, f.serving.g]] : [], f.portions || [], [["100 g", 100]]).slice(0, 5);
+  return `<div class="amount"><h3>${esc(f.name)}</h3><div class="src">${f.src === "recipe" ? "Cookbook recipe, " + esc(f.note) : f.src === "batch" ? "Cooked " + esc(dayLabel(f.cooked)) + ", " + leftIn(f) + " left" : f.brand ? esc(f.brand) : f.src === "usda" ? "USDA basic food" : f.src === "off" ? "Open Food Facts" : "My food"}</div>
+    <div class="amt-row">${f.src === "batch" || f.src === "recipe" ? `<input type="number" min="0.5" step="0.5" data-amt="portions" value="${a.portions}"> portion${a.portions === 1 ? "" : "s"}`
       : `<input type="number" min="1" step="1" data-amt="grams" value="${Math.round(a.grams)}"> g${a.label ? ` <span class="note" style="margin:0">(${esc(a.label)})</span>` : ""}`}
       <select data-amt="meal">${MEALS.map(([k, l]) => `<option value="${k}"${sheet.meal === k ? " selected" : ""}>${l}</option>`).join("")}</select></div>
     ${presets.length ? `<div class="presets">${presets.map(([l, g]) => `<button data-preset="${g}" data-plabel="${esc(l)}">${esc(l)}${/\bg\b/.test(l) ? "" : " · " + g + " g"}</button>`).join("")}</div>` : ""}
@@ -738,6 +799,7 @@ document.addEventListener("click", e => {
   const md = t.closest("[data-mode]"); if (md) { stopScan(); sheet.mode = md.dataset.mode; sheet.pick = null; renderSheet(); if (sheet.mode === "scan") startScan(); return; }
   const pb = t.closest("[data-pick-batch]"); if (pb) { const b = (batches.items || []).find(x => x.id === pb.dataset.pickBatch); if (b) pickFood(Object.assign({ src: "batch" }, b)); return; }
   const pk = t.closest("[data-pick]"); if (pk) { const f = findFood(pk.dataset.pick); if (f) pickFood(f); return; }
+  const pr = t.closest("[data-pick-recipe]"); if (pr) { const r = cookRecipes.find(x => x.id === pr.dataset.pickRecipe); if (r) { if (!sheet) openSheet("search"); pickFood(recipeFood(r)); } return; }
   const pre = t.closest("[data-preset]"); if (pre) { sheet.amt.grams = +pre.dataset.preset; sheet.amt.label = /\bg\b/.test(pre.dataset.plabel) ? "" : pre.dataset.plabel; renderSheet(); return; }
   if (t.closest("[data-back]")) { sheet.pick = null; renderSheet(); return; }
   if (t.closest("[data-log]")) {
@@ -770,6 +832,18 @@ document.addEventListener("click", e => {
   const cf = t.closest("[data-food]"); if (cf) { const f = (foods.items || []).find(x => x.id === cf.dataset.food); if (f) { const def = f.serving || { g: 100, label: "" }; addEntry(ui.day, makeEntry(f, { grams: def.g, label: def.label }, ui.day === today() ? mealNow() : "snack")); toast(`Logged ${f.name}`); } return; }
   const ag = t.closest("[data-again]"); if (ag) { const e0 = allEntries().find(x => x.id === ag.dataset.again); if (e0) { const copy = Object.assign({}, e0, { id: uid("e"), meal: ui.day === today() ? mealNow() : "snack", t: (d => String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"))(new Date()) }); addEntry(ui.day, copy); toast(`Logged ${e0.name} again`); } return; }
 });
+/* A result is picked on press, so a list redraw between press and release
+   can't swallow it; the click that follows the release is then ignored, so
+   it can't land on the amount panel that just opened under the finger. */
+let swallowClick = 0;
+document.addEventListener("pointerdown", e => {
+  if (e.button !== 0 || !sheet || sheet.pick) return;
+  const res = e.target.closest(".res"); if (!res) return;
+  e.preventDefault();
+  res.click();
+  swallowClick = Date.now() + 700;
+});
+document.addEventListener("click", e => { if (swallowClick && Date.now() < swallowClick && e.isTrusted) { swallowClick = 0; e.stopPropagation(); e.preventDefault(); } }, true);
 document.addEventListener("input", e => {
   const t = e.target;
   if (t.id === "sheet-q") { sheet.q = t.value; if (!USDA) loadUSDA().then(runSearch); else runSearch(); return; }
@@ -801,13 +875,16 @@ async function ensureMonths(days) {
 (async function start() {
   render();
   const qp = new URLSearchParams(location.search);
-  if (qp.get("open")) setTimeout(() => { openSheet(qp.get("open")); if (qp.get("q")) { sheet.q = qp.get("q"); renderSheet(); loadUSDA().then(runSearch); } if (qp.get("pick")) setTimeout(() => { const f = findFood(qp.get("pick")); if (f) pickFood(f); }, 800); }, 50);
+  if (qp.get("open")) setTimeout(() => { openSheet(qp.get("open")); if (qp.get("q")) { sheet.q = qp.get("q"); renderSheet(); loadUSDA().then(runSearch); } if (qp.get("pick")) { let n = 0; const tryPick = () => { const el = document.querySelector(`[data-pick="${qp.get("pick")}"]`); if (el) el.click(); else if (n++ < 40) setTimeout(tryPick, 200); }; tryPick(); } }, 50);
+  if (!cookRecipes.length) loadCookbook(null).then(render);
   // ?local: this device only, no sign-in (used for test screenshots)
   if (/[?&]local\b/.test(location.search) || !(await Cloud.connect().catch(() => false))) { setSync("On this device only"); return; }
   setSync("Syncing…");
   try {
     const months = [...new Set([0, -16].map(n => monthOf(addDays(today(), n))).concat(monthOf(ui.day)))];
-    const got = await Cloud.readMany(["food/foods", "food/settings", "cook/batches", "relay/health", "config/habits"].concat(months.map(m => "food/log/" + m)));
+    const got = await Cloud.readMany(["food/foods", "food/settings", "cook/batches", "cook/plan", "cook/recipes", "relay/health", "config/habits"].concat(months.map(m => "food/log/" + m)));
+    if (got["cook/plan"]) { cookPlan = got["cook/plan"]; local.set("cookplan", cookPlan); }
+    loadCookbook(got["cook/recipes"]).then(render);
     if (got["food/foods"]) foods = got["food/foods"];
     if (got["food/settings"]) settings = Object.assign({}, DEFAULTS, got["food/settings"]);
     if (got["cook/batches"]) { batches = got["cook/batches"]; local.set("batches", batches); }
@@ -822,6 +899,7 @@ async function ensureMonths(days) {
     if (path.startsWith("food/log/")) { logs[path.slice(9)] = Object.assign(data, { __loaded: true }); persist(); render(); }
     else if (path === "food/foods") { foods = data; persist(); render(); }
     else if (path === "cook/batches") { batches = data; local.set("batches", batches); render(); }
+    else if (path === "cook/plan") { cookPlan = data; local.set("cookplan", cookPlan); render(); }
     else if (path === "relay/health") { health = data; local.set("health", health); render(); }
     else if (path === "food/settings") { settings = Object.assign({}, DEFAULTS, data); persist(); render(); }
   });
