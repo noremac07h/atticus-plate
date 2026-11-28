@@ -1,6 +1,6 @@
 /* Plate offline: the app itself opens from the cache (and updates in the
    background); your data still syncs through Supabase when online. */
-const CACHE = "plate-v3";
+const CACHE = "plate-v4";
 const CORE = ["./", "./index.html", "./foods.json", "./manifest.json", "./plate-icon-180.png", "./plate-icon.svg",
   "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js",
   "https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"];

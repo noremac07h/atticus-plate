@@ -127,6 +127,10 @@
   .meal > header .add.ghost { background: none; border: 1px solid var(--line); }
   .copyday { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; background: var(--surface); border: 1px dashed var(--line); border-radius: 16px; padding: 12px 16px; font-size: 14.5px; color: var(--ink-2); }
   .copyday .btn { padding: 8px 12px; font-size: 14px; }
+  .btn.photo { display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; }
+  .btn.photo svg { width: 20px; height: 20px; }
+  .btn.photo.busy { opacity: .7; cursor: progress; }
+  .copyday + .copyday { margin-top: 10px; }
   .chip.meal-chip { border-color: color-mix(in srgb, var(--protein) 35%, var(--line)); }
   .entry { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-top: 1px solid var(--line-2); cursor: pointer; }
   .entry .main { flex: 1; min-width: 0; }
@@ -295,7 +299,15 @@ const Cloud = (function () {
     return data;
   }
   function watch(cb) { if (!uid) return; sb.channel("plate-" + uid).on("postgres_changes", { event: "*", schema: "public", table: "docs", filter: "user_id=eq." + uid }, p => { const path = (p.new && p.new.path) || (p.old && p.old.path); if (path) cb(path, p.eventType === "DELETE" ? null : p.new.data); }).subscribe(); }
-  return { connect, read, readMany, change, watch, get online() { return !!uid; } };
+  /* A photo of a plate → an estimate, by Claude through the "estimate-food"
+     Supabase function (the API key lives there, never in the page). */
+  async function estimate(image, note) {
+    if (!uid) throw new Error("Sign in to use photo estimates.");
+    const r = await sb.functions.invoke("estimate-food", { body: { image, note } });
+    if (r.error) throw r.error;
+    return r.data;
+  }
+  return { connect, read, readMany, change, watch, estimate, get online() { return !!uid; } };
 })();
 const local = { get(k, d) { try { const v = localStorage.getItem("plate-" + k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem("plate-" + k, JSON.stringify(v)); } catch (e) {} } };
 
@@ -329,6 +341,28 @@ let USDA = null;                              // loaded on first search
    with the macros of how you actually make it (its scale and portions). */
 let cookRecipes = local.get("cookrecipes", []);
 let cookPlan = local.get("cookplan", {});
+/* Days marked as not fully tracked (food/days): left out of averages. */
+let dayMarks = local.get("daymarks", { untracked: {}, complete: {} });
+const untracked = d => !!(dayMarks.untracked || {})[d];
+function markDay(d, how) {
+  const fn = doc => { doc.untracked = doc.untracked || {}; doc.complete = doc.complete || {};
+    delete doc.untracked[d]; delete doc.complete[d]; if (how) doc[how][d] = true; return doc; };
+  dayMarks = fn(JSON.parse(JSON.stringify(dayMarks))); local.set("daymarks", dayMarks); render();
+  changeDoc("food/days", fn, d2 => { dayMarks = d2; local.set("daymarks", dayMarks); });
+}
+/* Logged well under the target (under 60% of the low end) and not answered yet. */
+function lowDay(d) {
+  const list = dayEntries(d);
+  if (!list.length || (dayMarks.untracked || {})[d] || (dayMarks.complete || {})[d]) return false;
+  return totals(list).kcal < targets(d).lo * 0.6;
+}
+function trackPrompt() {
+  const d = ui.day === today() ? addDays(today(), -1) : ui.day, which = ui.day === today() ? "Yesterday" : "This day";
+  if (untracked(ui.day) && ui.day !== today()) return `<div class="copyday"><span>Marked as not fully tracked, so it's left out of your averages.</span><button class="btn plain" data-markday="${ui.day}" data-how="">Undo</button></div>`;
+  if (!lowDay(d)) return "";
+  return `<div class="copyday"><span>${which} you logged ${fmt(totals(dayEntries(d)).kcal)} kcal, well under your ${fmt(targets(d).lo)}. Did you log everything?</span>
+    <button class="btn plain" data-markday="${d}" data-how="complete">Yes, that's all</button><button class="btn plain" data-markday="${d}" data-how="untracked">No, I missed some</button></div>`;
+}
 /* The Cookbook's pantry: items from a Tesco order carry their label
    (Open Food Facts, per 100 g), so they can be logged in a tap. */
 let pantry = local.get("pantry", { items: [] });
@@ -617,7 +651,8 @@ function render() {
 const icon = {
   scan: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 7V4h3M14 4h3v3M17 13v3h-3M6 16H3v-3M6 7v6M9 7v6M12 7v6M15 7v6"/></svg>',
   search: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4" stroke-linecap="round"/></svg>',
-  quick: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M10 4v12M4 10h12"/></svg>'
+  quick: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M10 4v12M4 10h12"/></svg>',
+  camera: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7h3l1.5-2h5L14 7h3v9H3z"/><circle cx="10" cy="11.5" r="3"/></svg>'
 };
 function macroTile(name, cls, got, target, unit, extra, targetText) {
   const max = Math.max(target * 1.25, got, 1);
@@ -647,9 +682,9 @@ function todayView() {
       ${macroTile("Fat", "fat", t.f, settings.fatMax, "g", "", `${settings.fatMin}–${settings.fatMax}`)}
       ${macroTile("Carbs", "carbs", t.c, tg.carbs, "g", "the rest")}
     </div>
-    <div class="quick"><button class="qbtn primary" data-open="search">${icon.search}Add food</button><button class="qbtn" data-open="scan">${icon.scan}Scan</button><button class="qbtn" data-open="quick">${icon.quick}Quick add</button></div>
+    <div class="quick"><button class="qbtn primary" data-open="search">${icon.search}Add food</button><button class="qbtn" data-open="scan">${icon.scan}Scan</button><button class="qbtn" data-open="quick">${icon.quick}Quick add</button><button class="qbtn" data-open="out">${icon.camera}Eating out</button></div>
     ${quickChips()}
-  </div><div class="right">${copyDay}`;
+  </div><div class="right">${trackPrompt()}${copyDay}`;
   MEALS.forEach(([k, label]) => {
     const es = list.filter(e => (e.meal || "snack") === k), mt = totals(es);
     const yest = dayEntries(addDays(d, -1)).filter(e => (e.meal || "snack") === k);
@@ -678,14 +713,14 @@ function quickChips() {
 }
 function historyView() {
   const days = Array.from({ length: 14 }, (_, i) => addDays(today(), i - 13));
-  const rows = days.map(d => { const t = totals(dayEntries(d)), tg = targets(d); return { d, t, tg, logged: dayEntries(d).length > 0 }; });
+  const rows = days.map(d => { const t = totals(dayEntries(d)), tg = targets(d); return { d, t, tg, logged: dayEntries(d).length > 0 && !untracked(d), part: untracked(d) }; });
   const top = Math.max(...rows.map(r => Math.max(r.tg.hi, r.t.kcal))) * 1.08;
   const last7 = rows.slice(-7).filter(r => r.logged), avg = k => last7.length ? last7.reduce((a, r) => a + r.t[k], 0) / last7.length : 0;
   const deficit = last7.length ? last7.reduce((a, r) => a + (r.tg.burn - r.t.kcal), 0) / last7.length : 0;
   let h = `<div class="sect"><h2>Last two weeks</h2><span class="sub">bars: calories eaten; band: your target; blue: protein against ${settings.protein} g</span></div>
     <div class="card chart"><div class="bars">` + rows.map(r => `<div class="b" title="${esc(dayLabel(r.d))}: ${fmt(r.t.kcal)} kcal, ${fmt(r.t.p)} g protein">
       <div class="z" style="bottom:${r.tg.lo / top * 100}%;height:${(r.tg.hi - r.tg.lo) / top * 100}%"></div>
-      ${r.logged ? `<div class="v${r.t.kcal > r.tg.hi ? " over" : ""}" style="height:${r.t.kcal / top * 100}%"></div>` : ""}</div>`).join("") +
+      ${r.logged || r.part ? `<div class="v${r.t.kcal > r.tg.hi ? " over" : ""}" style="height:${r.t.kcal / top * 100}%${r.part ? ";opacity:.35" : ""}"></div>` : ""}</div>`).join("") +
     `</div><div class="prow">${rows.map(r => `<div class="pb" title="${fmt(r.t.p)} g protein">${r.logged ? `<i style="height:${Math.min(100, r.t.p / settings.protein * 100)}%"></i>` : ""}</div>`).join("")}</div>
     <div class="xl">${rows.map(r => `<span>${new Date(r.d + "T12:00:00").toLocaleDateString(undefined, { weekday: "narrow" })}</span>`).join("")}</div></div>
     <div class="sect"><h2>Last 7 days</h2><span class="sub">average of the ${last7.length} day${last7.length === 1 ? "" : "s"} you logged</span></div>
@@ -696,7 +731,7 @@ function historyView() {
       <div class="stat"><div class="k" style="color:var(--fibre-t)">Fibre</div><div class="v">${r1(avg("fib"))} g</div></div>
       <div class="stat"><div class="k" style="color:var(--fat-t)">Fat</div><div class="v">${fmt(avg("f"))} g</div></div>
       <div class="stat"><div class="k" style="color:var(--carbs-t)">Carbs</div><div class="v">${fmt(avg("c"))} g</div></div></div></div>
-    <p class="note">A deficit of about 500 a day is roughly 0.5 kg a week. Days you didn't log aren't counted.</p>`;
+    <p class="note">A deficit of about 500 a day is roughly 0.5 kg a week. Days you didn't log, or marked as not fully tracked (faded bars), aren't counted.</p>`;
   return h;
 }
 function foodsView() {
@@ -815,7 +850,7 @@ function amountPanel() {
 function renderSheet() {
   const o = document.getElementById("overlay");
   if (!sheet) { o.innerHTML = ""; return; }
-  const titles = { search: "Add food", scan: "Scan a barcode", quick: "Quick add", new: sheet.edit ? "Edit food" : "New food", label: "Add the label", entry: "Edit entry", build: sheet.build && sheet.build.id ? "Edit recipe" : "Build a recipe" };
+  const titles = { out: "Eating out", search: "Add food", scan: "Scan a barcode", quick: "Quick add", new: sheet.edit ? "Edit food" : "New food", label: "Add the label", entry: "Edit entry", build: sheet.build && sheet.build.id ? "Edit recipe" : "Build a recipe" };
   let body = "";
   if (sheet.pick) body = amountPanel();
   else if (sheet.mode === "search") body = `<div class="search">${icon.search}<input id="sheet-q" type="search" placeholder="Search foods" value="${esc(sheet.q)}" autocomplete="off"></div><div id="results"></div>`;
@@ -826,9 +861,10 @@ function renderSheet() {
   else if (sheet.mode === "new" || sheet.mode === "label") body = foodForm();
   else if (sheet.mode === "entry") body = entryPanel();
   else if (sheet.mode === "build") body = buildPanel();
+  else if (sheet.mode === "out") body = outPanel();
   o.innerHTML = `<div class="scrim" data-close="1"></div><aside class="sheet" role="dialog" aria-label="${esc(titles[sheet.mode])}">
     <div class="sheet-head"><div class="row1"><h2>${esc(titles[sheet.mode])}</h2><button class="close" data-close="1" aria-label="Close">×</button></div>
-      ${["search", "scan", "quick"].includes(sheet.mode) && !sheet.pick ? `<div class="seg">${[["search", "Search"], ["scan", "Scan"], ["quick", "Quick add"]].map(([k, l]) => `<button data-mode="${k}" aria-pressed="${sheet.mode === k}">${l}</button>`).join("")}</div>` : ""}</div>
+      ${["search", "scan", "quick", "out"].includes(sheet.mode) && !sheet.pick ? `<div class="seg">${[["search", "Search"], ["scan", "Scan"], ["quick", "Quick add"], ["out", "Eating out"]].map(([k, l]) => `<button data-mode="${k}" aria-pressed="${sheet.mode === k}">${l}</button>`).join("")}</div>` : ""}</div>
     <div class="sheet-body">${body}</div></aside>`;
   if (sheet.mode === "search" && !sheet.pick) { if (sheet.results) renderResults(); else runSearch(); }
   if (sheet.mode === "build") { drawBuildTotals(); drawBuildResults(); const q = document.getElementById("build-q"); if (q && sheet.build.q === "" && sheet.build.items.length) q.focus(); }
@@ -858,6 +894,56 @@ function entryScaled(e, a) {
   if (e.portions != null && !e.grams) out.portions = a.portions; else { out.grams = Math.round(a.grams); delete out.amount; }
   return out;
 }
+/* Eating out: a photo of the plate (estimated by Claude), or a rough size.
+   Estimates are marked est so they can be told apart later. */
+const OUT_SIZES = [["Light", 600, "a salad, a small plate"], ["Normal", 900, "a main"], ["Big", 1300, "a main with sides or a starter"], ["Feast", 1800, "several courses, drinks, dessert"]];
+function outEntry(name, kcal, meal, macros) {
+  const m = macros || { p: kcal * .18 / 4, c: kcal * .42 / 4, f: kcal * .40 / 9, fib: kcal / 1000 * 8 };
+  return { id: uid("e"), t: (d => String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"))(new Date()), meal, name,
+           kind: "estimate", est: true, kcal: Math.round(kcal), p: r1(m.p), c: r1(m.c), f: r1(m.f), fib: r1(m.fib) };
+}
+function outPanel() {
+  const o = sheet.out || (sheet.out = { name: "", photo: null, busy: false, err: "", scale: 1 });
+  const mealSel = `<select data-out="meal">${MEALS.map(([k, l]) => `<option value="${k}"${sheet.meal === k ? " selected" : ""}>${l}</option>`).join("")}</select>`;
+  if (o.photo) {
+    const items = o.photo.items || [], tot = items.reduce((a, i) => (KEYS.forEach(k => a[k] += (i[k] || 0) * o.scale), a), { kcal: 0, p: 0, c: 0, f: 0, fib: 0 });
+    return `<div class="amount"><h3>From your photo</h3><div class="src">${esc(o.photo.note || "An estimate: restaurant portions vary, so treat it as a guide.")}</div>
+      <div class="card" style="margin-top:10px">${items.map((i, n) => `<div class="entry"><div class="main"><div class="name">${esc(i.name)}</div><div class="meta"><span>about ${fmt(i.grams * o.scale)} g</span><span class="p">P ${fmt(i.p * o.scale)}</span></div></div><span class="kcal">${fmt(i.kcal * o.scale)}</span><button class="x" data-outrm="${n}" aria-label="Remove">×</button></div>`).join("")}</div>
+      <div class="presets" style="margin-top:10px">${[[.75, "Smaller"], [1, "As shown"], [1.25, "Bigger"]].map(([v, l]) => `<button data-outscale="${v}" aria-pressed="${o.scale === v}">${l}</button>`).join("")}</div>
+      <div class="preview"><div>kcal<b>${fmt(tot.kcal)}</b></div><div style="color:var(--protein-t)">Protein<b>${fmt(tot.p)}</b></div><div style="color:var(--carbs-t)">Carbs<b>${fmt(tot.c)}</b></div><div style="color:var(--fat-t)">Fat<b>${fmt(tot.f)}</b></div><div style="color:var(--fibre-t)">Fibre<b>${r1(tot.fib)}</b></div></div>
+      <div class="amt-row">${mealSel}</div>
+      <button class="btn wide" data-outlog="photo">Add to ${MEALS.find(m => m[0] === sheet.meal)[1].toLowerCase()}</button>
+      <button class="btn plain wide" data-outreset="1" style="margin-top:8px">Back</button></div>`;
+  }
+  return `<label class="btn wide photo${o.busy ? " busy" : ""}">${icon.camera}${o.busy ? "Looking at your plate…" : "Take a photo of your plate"}<input type="file" accept="image/*" capture="environment" data-photo hidden ${o.busy ? "disabled" : ""}></label>
+    ${o.err ? `<p class="note" style="color:var(--warn)">${esc(o.err)}</p>` : `<p class="note">Claude estimates what's on it and how much. You can adjust before adding.</p>`}
+    <div class="form"><label class="full">What is it? (optional, helps the estimate)<input data-out="name" value="${esc(o.name)}" placeholder="e.g. Chicken burrito bowl, Nando's"></label><label>Meal${mealSel}</label></div>
+    <div class="group-t">Or a rough size</div>
+    <div class="card">${OUT_SIZES.map(([l, k, hint]) => `<button class="res" data-outsize="${k}"><div class="main"><div class="name">${l}</div><div class="meta">${hint}</div></div><span class="kcal">~${fmt(k)}</span><span class="go">Add</span></button>`).join("")}</div>`;
+}
+/* Downscale to 1024 px JPEG before sending: enough to see the plate, small to send. */
+function shrinkPhoto(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => { const k = Math.min(1, 1024 / Math.max(img.width, img.height)), c = document.createElement("canvas");
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url); resolve(c.toDataURL("image/jpeg", .82).split(",")[1]); };
+    img.onerror = () => reject(new Error("Couldn't read that photo."));
+    img.src = url;
+  });
+}
+async function estimatePhoto(file) {
+  const o = sheet.out; o.busy = true; o.err = ""; renderSheet();
+  try {
+    const image = await shrinkPhoto(file);
+    const r = await Cloud.estimate(image, o.name);
+    if (!sheet || sheet.mode !== "out") return;
+    if (!r || !Array.isArray(r.items) || !r.items.length) throw new Error(r && r.error || "Couldn't see any food in that photo.");
+    o.photo = r; o.scale = 1;
+  } catch (e) { if (sheet && sheet.out) sheet.out.err = (e && e.message) || "That didn't work. Try again, or pick a rough size."; }
+  if (sheet && sheet.out) { sheet.out.busy = false; renderSheet(); }
+}
+
 /* Recipe builder: ingredients by weight from your foods, your kitchen and
    the basic foods; saved as a food whose serving is one portion, so it logs
    by portions or by grams like anything else. */
@@ -995,6 +1081,16 @@ document.addEventListener("click", e => {
   if (t.closest("[data-delentry]")) { removeEntry(ui.day, sheet.entryId); closeSheet(); toast("Removed"); return; }
   if (t.closest("[data-againentry]")) { const e0 = dayEntries(ui.day).find(x => x.id === sheet.entryId); if (e0) addEntry(ui.day, copyEntry(entryScaled(e0, sheet.draft))); closeSheet(); toast("Logged again"); return; }
   const ed = t.closest("[data-edit]"); if (ed) { const f = (foods.items || []).find(x => x.id === ed.dataset.edit); if (f) { if (f.ingredients) openBuild(f); else openSheet("new", { edit: f }); } return; }
+  const mk = t.closest("[data-markday]"); if (mk) { markDay(mk.dataset.markday, mk.dataset.how || null); toast(mk.dataset.how === "untracked" ? "Left out of your averages" : mk.dataset.how ? "Thanks, counted as complete" : "Counted again"); return; }
+  const os = t.closest("[data-outsize]"); if (os && sheet && sheet.out) { const k = +os.dataset.outsize; addEntry(ui.day, outEntry(sheet.out.name.trim() || "Eating out (rough size)", k, sheet.meal)); toast("Added about " + fmt(k) + " kcal"); closeSheet(); render(); return; }
+  const orm = t.closest("[data-outrm]"); if (orm && sheet && sheet.out && sheet.out.photo) { sheet.out.photo.items.splice(+orm.dataset.outrm, 1); renderSheet(); return; }
+  const osc = t.closest("[data-outscale]"); if (osc && sheet && sheet.out) { sheet.out.scale = +osc.dataset.outscale; renderSheet(); return; }
+  if (t.closest("[data-outreset]") && sheet && sheet.out) { sheet.out.photo = null; renderSheet(); return; }
+  if (t.closest("[data-outlog]") && sheet && sheet.out && sheet.out.photo) {
+    const o = sheet.out, n = o.photo.items.length;
+    o.photo.items.forEach(i => addEntry(ui.day, Object.assign(outEntry(i.name, i.kcal * o.scale, sheet.meal, { p: i.p * o.scale, c: i.c * o.scale, f: i.f * o.scale, fib: (i.fib || 0) * o.scale }), { kind: "photo", grams: Math.round(i.grams * o.scale) })));
+    toast(`Added ${n} item${n === 1 ? "" : "s"} from the photo`); closeSheet(); render(); return;
+  }
   const ai = t.closest("[data-addingr]"); if (ai && sheet && sheet.build) { const f = findFood(ai.dataset.addingr); if (f) { const g = f.serving ? f.serving.g : f.portions && f.portions[0] ? f.portions[0][1] : 100;
     sheet.build.items.push({ ref: f.id, name: f.name, g: Math.round(g), per100: Object.fromEntries(Object.entries(f.per100 || {}).filter(([, v]) => v != null)) }); sheet.build.q = ""; renderSheet(); } return; }
   const ri = t.closest("[data-rmingr]"); if (ri && sheet && sheet.build) { sheet.build.items.splice(+ri.dataset.rmingr, 1); renderSheet(); return; }
@@ -1019,6 +1115,7 @@ document.addEventListener("click", e => { if (swallowClick && Date.now() < swall
 document.addEventListener("input", e => {
   const t = e.target;
   if (t.id === "sheet-q") { sheet.q = t.value; if (!USDA) loadUSDA().then(runSearch); else runSearch(); return; }
+  if (sheet && sheet.out && t.dataset.out === "name") { sheet.out.name = t.value; return; }
   if (sheet && sheet.build) {
     const b = sheet.build;
     if (t.id === "build-q") { b.q = t.value; if (!USDA) loadUSDA().then(drawBuildResults); else drawBuildResults(); return; }
@@ -1049,6 +1146,8 @@ document.addEventListener("change", e => {
   const a = t.closest("[data-amt]");
   if (a && sheet) { if (a.dataset.amt === "meal") { sheet.meal = a.value; renderSheet(); } if (a.dataset.amt === "keep") sheet.amt.keep = a.checked; return; }
   const ei = t.closest("[data-ed]"); if (ei && ei.dataset.ed === "meal" && sheet && sheet.draft) { sheet.draft.meal = ei.value; return; }
+  if (t.matches("[data-photo]") && t.files && t.files[0] && sheet && sheet.out) { estimatePhoto(t.files[0]); t.value = ""; return; }
+  if (t.dataset.out === "meal" && sheet) { sheet.meal = t.value; if (sheet.out && sheet.out.photo) renderSheet(); return; }
   const s = t.closest("[data-set]");
   if (s) { const v = +s.value; if (!isNaN(v) && v > 0 || s.dataset.set.startsWith("deficit")) { settings[s.dataset.set] = isNaN(v) ? settings[s.dataset.set] : v; saveSettings(); render(); } }
 });
@@ -1074,7 +1173,7 @@ if ("serviceWorker" in navigator && location.protocol === "https:") navigator.se
   setSync("Syncing…");
   try {
     const months = [...new Set([0, -16].map(n => monthOf(addDays(today(), n))).concat(monthOf(ui.day)))];
-    const got = await Cloud.readMany(["food/foods", "food/meals", "food/settings", "cook/batches", "cook/plan", "cook/recipes", "cook/pantry", "relay/health", "config/habits"].concat(months.map(m => "food/log/" + m)));
+    const got = await Cloud.readMany(["food/foods", "food/meals", "food/settings", "cook/batches", "cook/plan", "cook/recipes", "cook/pantry", "food/days", "relay/health", "config/habits"].concat(months.map(m => "food/log/" + m)));
     if (got["cook/plan"]) { cookPlan = got["cook/plan"]; local.set("cookplan", cookPlan); }
     loadCookbook(got["cook/recipes"]).then(render);
     if (got["food/foods"]) foods = got["food/foods"];
@@ -1082,6 +1181,7 @@ if ("serviceWorker" in navigator && location.protocol === "https:") navigator.se
     if (got["food/settings"]) settings = Object.assign({}, DEFAULTS, got["food/settings"]);
     if (got["cook/batches"]) { batches = got["cook/batches"]; local.set("batches", batches); }
     if (got["cook/pantry"]) { pantry = got["cook/pantry"]; local.set("pantry", pantry); }
+    if (got["food/days"]) { dayMarks = got["food/days"]; local.set("daymarks", dayMarks); }
     if (got["relay/health"]) { health = got["relay/health"]; local.set("health", health); }
     if (got["config/habits"]) { habits = got["config/habits"]; local.set("habits", habits); }
     months.forEach(m => logs[m] = Object.assign(got["food/log/" + m] || { days: {} }, { __loaded: true }));
@@ -1098,6 +1198,7 @@ if ("serviceWorker" in navigator && location.protocol === "https:") navigator.se
     else if (path === "food/meals") { meals = data; local.set("meals", meals); render(); }
     else if (path === "cook/batches") { batches = data; local.set("batches", batches); render(); }
     else if (path === "cook/pantry") { pantry = data; local.set("pantry", pantry); }
+    else if (path === "food/days") { dayMarks = data; local.set("daymarks", dayMarks); render(); }
     else if (path === "cook/plan") { cookPlan = data; local.set("cookplan", cookPlan); render(); }
     else if (path === "relay/health") { health = data; local.set("health", health); render(); }
     else if (path === "food/settings") { settings = Object.assign({}, DEFAULTS, data); persist(); render(); }
