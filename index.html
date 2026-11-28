@@ -343,14 +343,23 @@ const fridge = () => (batches.items || []).filter(b => !b.gone && leftIn(b) > 0)
 
 /* ---------- energy and targets ---------- */
 function bmrFallback() { return (10 * settings.weightKg + 6.25 * settings.heightCm - 5 * settings.age + 5) * settings.activity; }
+/* Today's burn, the way Garmin projects it: a whole day's resting calories
+   (your usual resting burn from full days, else today's so far scaled up,
+   else an estimate) plus the active calories so far. Past days use what the
+   watch recorded; with no watch data, the 7-day average or an estimate. */
 function burnFor(d) {
   const days = (health && Array.isArray(health.energy)) ? health.energy : [];
   const full = days.filter(x => !x.today && !x.partial && x.total > 0);
   const avg = full.length ? full.reduce((a, x) => a + x.total, 0) / full.length : null;
+  const restFull = full.filter(x => x.basal > 1000);
+  const restAvg = restFull.length ? restFull.reduce((a, x) => a + x.basal, 0) / restFull.length : null;
   const that = days.find(x => x.date === d);
-  if (d === today() && that && that.today) {
-    const base = avg || bmrFallback();
-    return { burn: Math.max(base, that.total), soFar: that.total, avg, source: avg ? `your 7-day average from the watch (${fmt(avg)})` : "an estimate from your height, weight and age", live: that.total > base };
+  if (d === today() && that && that.today && that.total > 0) {
+    const now = new Date(), frac = (now.getHours() * 60 + now.getMinutes()) / 1440;
+    const restDay = restAvg || (frac > .25 && that.basal > 0 ? that.basal / frac : 10 * settings.weightKg + 6.25 * settings.heightCm - 5 * settings.age + 5);
+    const projected = Math.max(restDay, that.basal || 0) + (that.active || 0);
+    return { burn: projected, soFar: that.total, avg, live: true,
+             source: `the watch, projected like Garmin: about ${fmt(restDay)} resting for the day + ${fmt(that.active || 0)} active so far` };
   }
   if (that && !that.partial && !that.today && that.total > 0) return { burn: that.total, avg, source: "what your watch recorded that day" };
   if (avg) return { burn: avg, avg, source: `your 7-day average from the watch${that && that.partial ? " (the watch was off that day)" : ""}` };
@@ -622,8 +631,8 @@ function todayView() {
       <div class="en-top"><div class="en-eaten">${fmt(t.kcal)}<small>kcal eaten</small></div>
         <div class="en-left"><b>${leftText}</b><span>aim ${fmt(tg.lo)}–${fmt(tg.hi)} kcal</span></div></div>
       <div class="track"><div class="zone" style="left:${pct(tg.lo)}%;width:${pct(tg.hi) - pct(tg.lo)}%"></div><div class="eat${t.kcal > tg.hi ? " over" : ""}" style="width:calc(${pct(t.kcal)}% - 6px)"></div></div>
-      <div class="ticks"><span style="left:${pct(tg.lo)}%"><b>${fmt(tg.lo)}</b>${settings.deficitMax} deficit</span><span style="left:${pct(tg.hi)}%"><b>${fmt(tg.hi)}</b>${tg.live ? "burned so far" : "you burn"}</span></div>
-      <div class="en-src">Burn from ${esc(tg.source)}${tg.soFar && !tg.live ? `; ${fmt(tg.soFar)} burned so far today` : ""}.</div>
+      <div class="ticks"><span style="left:${pct(tg.lo)}%"><b>${fmt(tg.lo)}</b>${settings.deficitMax} deficit</span><span style="left:${pct(tg.hi)}%"><b>${fmt(tg.hi)}</b>${tg.live ? "projected burn" : "you burn"}</span></div>
+      <div class="en-src">Burn from ${esc(tg.source)}${tg.soFar ? `; ${fmt(tg.soFar)} burned so far today` : ""}.</div>
     </section>
     <div class="macros">
       ${macroTile("Protein", "protein", p, settings.protein, "g", p < pmin ? `min ${pmin}` : "✓ min")}
