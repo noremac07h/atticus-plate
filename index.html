@@ -122,6 +122,12 @@
   .meal > header h3 { margin: 0; font: 700 18px/1.2 var(--display); }
   .meal > header .sum { font-size: 13.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
   .meal > header .add { margin-left: auto; border: 0; background: var(--fill); border-radius: 999px; padding: 5px 12px; font-size: 13.5px; font-weight: 650; }
+  .meal > header .acts { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .meal > header .acts .add { margin-left: 0; }
+  .meal > header .add.ghost { background: none; border: 1px solid var(--line); }
+  .copyday { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; background: var(--surface); border: 1px dashed var(--line); border-radius: 16px; padding: 12px 16px; font-size: 14.5px; color: var(--ink-2); }
+  .copyday .btn { padding: 8px 12px; font-size: 14px; }
+  .chip.meal-chip { border-color: color-mix(in srgb, var(--protein) 35%, var(--line)); }
   .entry { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-top: 1px solid var(--line-2); cursor: pointer; }
   .entry .main { flex: 1; min-width: 0; }
   .entry .name { font-weight: 600; font-size: 15.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -366,21 +372,72 @@ async function changeDoc(path, fn, after) {
   try { const d = await Cloud.change(path, fn); if (after) after(d); } catch (e) { setSync("Not saved: offline"); }
   finally { if (--saving === 0) { setSync(""); render(); } }
 }
-function addEntry(day, entry) {
-  const m = monthOf(day);
-  const fn = doc => { doc.days = doc.days || {}; (doc.days[day] = doc.days[day] || []).push(entry); return doc; };
-  logs[m] = fn(JSON.parse(JSON.stringify(logs[m] || { days: {} })));
-  persist(); render();
-  changeDoc("food/log/" + m, fn, d => { logs[m] = d; persist(); });
-  if (entry.habit) tickHabit(entry.habit, day);
+/* Log changes go through a queue kept on this device: they show at once,
+   work with no signal, and sync (in order, each one safe to repeat) when
+   there's a connection. Ops: add / remove / replace an entry on a day. */
+let queue = local.get("queue", []);
+function applyOp(doc, op) {
+  doc.days = doc.days || {};
+  let list = (doc.days[op.day] || []).slice();
+  if (op.type === "add") { if (!list.some(e => e.id === op.entry.id)) list.push(op.entry); }
+  else if (op.type === "remove") list = list.filter(e => e.id !== op.id);
+  else if (op.type === "replace") { const i = list.findIndex(e => e.id === op.entry.id); if (i >= 0) list[i] = op.entry; else list.push(op.entry); }
+  if (list.length) doc.days[op.day] = list; else delete doc.days[op.day];
+  return doc;
 }
-function removeEntry(day, id) {
-  const m = monthOf(day);
-  const fn = doc => { doc.days = doc.days || {}; doc.days[day] = (doc.days[day] || []).filter(e => e.id !== id); if (!doc.days[day].length) delete doc.days[day]; return doc; };
-  logs[m] = fn(JSON.parse(JSON.stringify(logs[m] || { days: {} })));
+function logOp(op) {
+  const m = monthOf(op.day);
+  logs[m] = Object.assign(applyOp(JSON.parse(JSON.stringify(logs[m] || { days: {} })), op), { __loaded: true });
+  queue.push(op); local.set("queue", queue);
   persist(); render();
-  changeDoc("food/log/" + m, fn, d => { logs[m] = d; persist(); });
+  flush();
 }
+let flushing = false;
+async function flush() {
+  if (flushing || !Cloud.online || !queue.length) return;
+  flushing = true; saving++; setSync("Saving…");
+  try {
+    while (queue.length) {
+      const op = queue[0], m = monthOf(op.day);
+      const d = await Cloud.change("food/log/" + m, doc => applyOp(doc, op));
+      logs[m] = Object.assign(d || { days: {} }, { __loaded: true });
+      queue.shift(); local.set("queue", queue);
+    }
+    setSync("");
+  } catch (e) { setSync(`Offline: ${queue.length} change${queue.length === 1 ? "" : "s"} waiting`); }
+  finally { flushing = false; saving--; persist(); render(); }
+}
+window.addEventListener("online", flush);
+setInterval(flush, 30000);
+function addEntry(day, entry) { logOp({ type: "add", day, entry }); if (entry.habit) tickHabit(entry.habit, day); }
+function removeEntry(day, id) { logOp({ type: "remove", day, id }); }
+function replaceEntry(day, entry) { logOp({ type: "replace", day, entry }); }
+/* a fresh copy of an entry for another meal or day; a batch that's been
+   eaten up becomes a plain recipe portion */
+function copyEntry(e, meal) {
+  const c = JSON.parse(JSON.stringify(e));
+  c.id = uid("e"); c.t = (d => String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"))(new Date());
+  if (meal) c.meal = meal;
+  if (c.kind === "batch") { const b = (batches.items || []).find(x => x.id === c.batch); if (!b || b.gone || leftIn(b) < (c.portions || 1)) { c.kind = "recipe"; delete c.batch; } }
+  delete c.by;
+  return c;
+}
+
+/* ---------- saved meals (food/meals) ---------- */
+let meals = local.get("meals", { items: [] });
+function saveMeal(name, entries) {
+  const meal = { id: uid("m"), name, entries: entries.map(e => { const c = JSON.parse(JSON.stringify(e)); delete c.id; delete c.t; delete c.by; if (c.kind === "batch") { c.kind = "recipe"; delete c.batch; } return c; }) };
+  const fn = doc => { doc.items = (doc.items || []).concat(meal); return doc; };
+  meals = fn(JSON.parse(JSON.stringify(meals))); local.set("meals", meals); render();
+  changeDoc("food/meals", fn, d => { meals = d; local.set("meals", meals); });
+}
+function deleteMeal(id) {
+  const fn = doc => { doc.items = (doc.items || []).filter(x => x.id !== id); return doc; };
+  meals = fn(meals); local.set("meals", meals); render();
+  changeDoc("food/meals", fn, d => { meals = d; local.set("meals", meals); });
+}
+function logMeal(m, meal) { m.entries.forEach(e => addEntry(ui.day, copyEntry(Object.assign({}, e, { id: "x" }), meal))); }
+const mealTotals = m => totals(m.entries);
 function saveFood(food) {
   const fn = doc => { doc.items = (doc.items || []).filter(x => x.id !== food.id); doc.items.push(food); return doc; };
   foods = fn(JSON.parse(JSON.stringify(foods)));
@@ -559,6 +616,7 @@ function todayView() {
   const left = [tg.lo - t.kcal, tg.hi - t.kcal];
   const leftText = t.kcal > tg.hi ? `${fmt(t.kcal - tg.hi)} over` : left[0] > 0 ? `${fmt(left[0])}–${fmt(left[1])} left` : `${fmt(left[1])} left at most`;
   const p = t.p, pmin = settings.proteinMin;
+  const copyDay = !list.length && dayEntries(addDays(d, -1)).length ? `<div class="copyday"><span>Nothing logged ${d === today() ? "today" : "this day"} yet.</span><button class="btn plain" data-copyday="1">Copy all of ${d === today() ? "yesterday" : "the day before"} (${fmt(totals(dayEntries(addDays(d, -1))).kcal)} kcal)</button></div>` : "";
   let h = `<div class="today"><div class="left">
     <section class="card energy">
       <div class="en-top"><div class="en-eaten">${fmt(t.kcal)}<small>kcal eaten</small></div>
@@ -575,10 +633,13 @@ function todayView() {
     </div>
     <div class="quick"><button class="qbtn primary" data-open="search">${icon.search}Add food</button><button class="qbtn" data-open="scan">${icon.scan}Scan</button><button class="qbtn" data-open="quick">${icon.quick}Quick add</button></div>
     ${quickChips()}
-  </div><div class="right">`;
+  </div><div class="right">${copyDay}`;
   MEALS.forEach(([k, label]) => {
     const es = list.filter(e => (e.meal || "snack") === k), mt = totals(es);
-    h += `<section class="card meal"><header><h3>${label}</h3>${es.length ? `<span class="sum">${fmt(mt.kcal)} kcal, ${fmt(mt.p)} g protein</span>` : ""}<button class="add" data-open="search" data-meal="${k}">+ Add</button></header>` +
+    const yest = dayEntries(addDays(d, -1)).filter(e => (e.meal || "snack") === k);
+    h += `<section class="card meal"><header><h3>${label}</h3>${es.length ? `<span class="sum">${fmt(mt.kcal)} kcal, ${fmt(mt.p)} g protein</span>` : ""}
+      <span class="acts">${!es.length && yest.length ? `<button class="add ghost" data-copymeal="${k}" title="${esc(yest.map(e => e.name).join(", "))}">Copy yesterday's</button>` : ""}
+      ${es.length > 1 ? `<button class="add ghost" data-savemeal="${k}">Save meal</button>` : ""}<button class="add" data-open="search" data-meal="${k}">+ Add</button></span></header>` +
       es.map(e => `<div class="entry" data-entry="${e.id}"><div class="main"><div class="name">${esc(e.name)}</div>
         <div class="meta"><span>${esc(e.amount || (e.portions ? e.portions + " portion" + (e.portions === 1 ? "" : "s") : e.grams ? e.grams + " g" : ""))}${e.brand ? ", " + esc(e.brand) : ""}</span><span class="p">P ${fmt(e.p)}</span><span class="c">C ${fmt(e.c)}</span><span class="f">F ${fmt(e.f)}</span><span class="fb">Fib ${r1(e.fib || 0)}</span></div></div>
         <span class="kcal">${fmt(e.kcal)}</span><button class="x" data-del="${e.id}" aria-label="Remove ${esc(e.name)}">×</button></div>`).join("") + `</section>`;
@@ -593,8 +654,9 @@ function quickChips() {
   const recent = []; const seen = new Set();
   allEntries().slice().reverse().forEach(e => { const key = e.ref || e.name; if (e.kind !== "batch" && e.kind !== "quick" && !seen.has(key) && recent.length < 6) { seen.add(key); recent.push(e); } });
   const favs = (foods.items || []).filter(f => f.fav).slice(0, 4);
-  if (!fr.length && !recent.length && !favs.length) return "";
-  return `<div class="chips">${fr.map(b => `<button class="chip fridge" data-batch="${b.id}">${esc(b.name)} <span>${leftIn(b)} left</span></button>`).join("")}
+  const sm = (meals.items || []).slice(-4);
+  if (!fr.length && !recent.length && !favs.length && !sm.length) return "";
+  return `<div class="chips">${sm.map(m => `<button class="chip meal-chip" data-logmeal="${m.id}">${esc(m.name)} <span>${fmt(mealTotals(m).kcal)} kcal</span></button>`).join("")}${fr.map(b => `<button class="chip fridge" data-batch="${b.id}">${esc(b.name)} <span>${leftIn(b)} left</span></button>`).join("")}
     ${favs.map(f => `<button class="chip" data-food="${f.id}">${esc(f.name)} <span>${f.serving ? esc(f.serving.label) : ""}</span></button>`).join("")}
     ${recent.filter(e => !favs.some(f => f.id === e.ref)).map(e => `<button class="chip" data-again="${e.id}">${esc(e.name.length > 28 ? e.name.slice(0, 26) + "…" : e.name)} <span>${e.grams ? e.grams + " g" : ""}</span></button>`).join("")}</div>`;
 }
@@ -632,6 +694,8 @@ function foodsView() {
         <div class="meta"><span>${b ? `${leftIn(f)} of ${f.portions} left in the fridge` : esc(f.note)}</span><span class="p">P ${fmt(f.per.p)}</span><span class="c">C ${fmt(f.per.c)}</span><span class="f">F ${fmt(f.per.f)}</span><span class="fb">Fib ${r1(f.per.fib || 0)}</span></div></div>
         <span class="kcal">${fmt(f.per.kcal)}</span><span class="go">Log</span></div>`;
     }).join("") + `</div>`;
+  if ((meals.items || []).length) h += `<div class="sect"><h2>Saved meals</h2><span class="sub">log several things at once</span></div><div class="card">` + meals.items.map(m => { const t = mealTotals(m);
+      return `<div class="entry" data-logmeal="${m.id}"><div class="main"><div class="name">${esc(m.name)}</div><div class="meta"><span>${esc(m.entries.map(e => e.name).join(", "))}</span><span class="p">P ${fmt(t.p)}</span><span class="fb">Fib ${r1(t.fib)}</span></div></div><span class="kcal">${fmt(t.kcal)}</span><span class="go">Log</span><button class="x" data-delmeal="${m.id}" aria-label="Delete saved meal">×</button></div>`; }).join("") + `</div>`;
   h += `<div class="sect"><h2>My foods</h2><span class="sub">scanned and typed labels, saved for one-tap logging</span><button class="act" data-open="new">New food</button></div>`;
   if (!items.length) return h + `<div class="card"><div class="empty">Scan a barcode or add a label and it's saved here. Psyllium husk: scan your tub, then link it to its habit so logging it ticks the habit too.</div></div>`;
   return h + `<div class="card">` + items.map(f => `<div class="entry" data-edit="${f.id}"><div class="main"><div class="name">${f.fav ? "★ " : ""}${esc(f.name)}</div>
@@ -673,7 +737,8 @@ function runSearch() {
   const eating = myRecipes().map(r => r.id);
   const recipes = (q ? cookRecipes.filter(r => words.every(w => r.name.toLowerCase().includes(w))) : myRecipes())
     .filter(r => !fr.some(b => b.recipe === r.id)).sort((a, b) => (eating.indexOf(a.id) < 0) - (eating.indexOf(b.id) < 0)).slice(0, 6);
-  sheet.results = { fridge: fr, recipes, mine, usda: q.length >= 2 ? searchUSDA(q) : [] };
+  const savedMeals = (meals.items || []).filter(m => !q || m.name.toLowerCase().includes(q)).slice(0, 5);
+  sheet.results = { fridge: fr, recipes, mine, savedMeals, usda: q.length >= 2 ? searchUSDA(q) : [] };
   // brands from the last search stay up while the new one loads, so the list doesn't jump under your finger
   if (q.length >= 3) { sheet.offLoading = true; renderResults(); searchOFF(q, r => { if (!sheet) return; sheet.offLoading = false; sheet.off = r; renderResults(); }); }
   else { sheet.off = []; sheet.offLoading = false; renderResults(); }
@@ -688,6 +753,7 @@ function renderResults() {
   const box = document.getElementById("results"); if (!box || !sheet || !sheet.results) return;
   const r = sheet.results;
   let h = "";
+  if (r.savedMeals && r.savedMeals.length) h += `<div class="group-t">Saved meals</div>` + r.savedMeals.map(m => `<button class="res" data-logmeal="${m.id}"><div class="main"><div class="name">${esc(m.name)}</div><div class="meta">${esc(m.entries.map(e => e.name).join(", "))}</div></div><span class="kcal">${fmt(mealTotals(m).kcal)}</span><span class="go">Add</span></button>`).join("");
   if (r.fridge.length) h += `<div class="group-t">In the fridge</div>` + r.fridge.map(b => resRow(b, "batch")).join("");
   if (r.recipes.length) h += `<div class="group-t">${sheet.q ? "Recipes" : "Recipes you're eating"}</div>` + r.recipes.map(x => resRow(x, "recipe")).join("");
   if (r.mine.length) h += `<div class="group-t">My foods</div>` + r.mine.map(f => resRow(f, "mine")).join("");
@@ -730,7 +796,7 @@ function amountPanel() {
 function renderSheet() {
   const o = document.getElementById("overlay");
   if (!sheet) { o.innerHTML = ""; return; }
-  const titles = { search: "Add food", scan: "Scan a barcode", quick: "Quick add", new: sheet.edit ? "Edit food" : "New food", label: "Add the label" };
+  const titles = { search: "Add food", scan: "Scan a barcode", quick: "Quick add", new: sheet.edit ? "Edit food" : "New food", label: "Add the label", entry: "Edit entry" };
   let body = "";
   if (sheet.pick) body = amountPanel();
   else if (sheet.mode === "search") body = `<div class="search">${icon.search}<input id="sheet-q" type="search" placeholder="Search foods" value="${esc(sheet.q)}" autocomplete="off"></div><div id="results"></div>`;
@@ -739,11 +805,37 @@ function renderSheet() {
   else if (sheet.mode === "quick") body = `<div class="form"><label class="full">What<input data-q="name" placeholder="e.g. Coffee with milk"></label><label>kcal<input type="number" data-q="kcal"></label><label>Protein (g)<input type="number" data-q="p"></label><label>Carbs (g)<input type="number" data-q="c"></label><label>Fat (g)<input type="number" data-q="f"></label><label>Fibre (g)<input type="number" data-q="fib"></label>
       <label>Meal<select data-q="meal">${MEALS.map(([k, l]) => `<option value="${k}"${sheet.meal === k ? " selected" : ""}>${l}</option>`).join("")}</select></label></div><button class="btn wide" data-quick="1">Add</button>`;
   else if (sheet.mode === "new" || sheet.mode === "label") body = foodForm();
+  else if (sheet.mode === "entry") body = entryPanel();
   o.innerHTML = `<div class="scrim" data-close="1"></div><aside class="sheet" role="dialog" aria-label="${esc(titles[sheet.mode])}">
     <div class="sheet-head"><div class="row1"><h2>${esc(titles[sheet.mode])}</h2><button class="close" data-close="1" aria-label="Close">×</button></div>
       ${["search", "scan", "quick"].includes(sheet.mode) && !sheet.pick ? `<div class="seg">${[["search", "Search"], ["scan", "Scan"], ["quick", "Quick add"]].map(([k, l]) => `<button data-mode="${k}" aria-pressed="${sheet.mode === k}">${l}</button>`).join("")}</div>` : ""}</div>
     <div class="sheet-body">${body}</div></aside>`;
   if (sheet.mode === "search" && !sheet.pick) { if (sheet.results) renderResults(); else runSearch(); }
+}
+/* edit a logged entry: amount (scales everything it carries) or meal; quick adds edit their numbers */
+function entryPanel() {
+  const e = dayEntries(ui.day).find(x => x.id === sheet.entryId);
+  if (!e) return `<p class="note">That entry is gone.</p>`;
+  const a = sheet.draft || (sheet.draft = { grams: e.grams, portions: e.portions, meal: e.meal || "snack", nums: Object.fromEntries(KEYS.map(k => [k, e[k] || 0])) });
+  const scaled = entryScaled(e, a);
+  const amount = e.kind === "quick" ? `<div class="form" style="margin-top:12px">${KEYS.map(k => `<label>${{ kcal: "kcal", p: "Protein (g)", c: "Carbs (g)", f: "Fat (g)", fib: "Fibre (g)" }[k]}<input type="number" step="any" data-ed="${k}" value="${a.nums[k]}"></label>`).join("")}</div>`
+    : e.portions != null && !e.grams ? `<div class="amt-row"><input type="number" min="0.5" step="0.5" data-ed="portions" value="${a.portions}"> portion${a.portions === 1 ? "" : "s"}</div>`
+    : `<div class="amt-row"><input type="number" min="1" step="1" data-ed="grams" value="${Math.round(a.grams || 0)}"> g</div>`;
+  return `<div class="amount"><h3>${esc(e.name)}</h3><div class="src">${e.brand ? esc(e.brand) + ", " : ""}logged ${esc(e.t || "")}</div>${amount}
+    <div class="amt-row"><select data-ed="meal">${MEALS.map(([k, l]) => `<option value="${k}"${a.meal === k ? " selected" : ""}>${l}</option>`).join("")}</select></div>
+    <div class="preview"><div>kcal<b>${fmt(scaled.kcal)}</b></div><div style="color:var(--protein-t)">Protein<b>${fmt(scaled.p)}</b></div><div style="color:var(--carbs-t)">Carbs<b>${fmt(scaled.c)}</b></div><div style="color:var(--fat-t)">Fat<b>${fmt(scaled.f)}</b></div><div style="color:var(--fibre-t)">Fibre<b>${r1(scaled.fib)}</b></div></div>
+    <button class="btn wide" data-saveentry="1">Save</button>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px"><button class="btn plain" data-againentry="1">Log again</button><button class="btn plain" data-delentry="1" style="color:var(--warn)">Remove</button></div></div>`;
+}
+function entryScaled(e, a) {
+  const out = JSON.parse(JSON.stringify(e));
+  out.meal = a.meal;
+  if (e.kind === "quick") { KEYS.forEach(k => out[k] = +a.nums[k] || 0); out.kcal = Math.round(out.kcal); return out; }
+  const f = e.portions != null && !e.grams ? (a.portions || 0) / (e.portions || 1) : (a.grams || 0) / (e.grams || 1);
+  KEYS.forEach(k => out[k] = r1((e[k] || 0) * f)); out.kcal = Math.round(out.kcal);
+  if (e.m) Object.keys(e.m).forEach(k => out.m[k] = r1(e.m[k] * f));
+  if (e.portions != null && !e.grams) out.portions = a.portions; else { out.grams = Math.round(a.grams); delete out.amount; }
+  return out;
 }
 function foodForm() {
   const f = sheet.edit || { name: "", brand: "", per100: {}, barcode: sheet.barcode || "" };
@@ -826,6 +918,15 @@ document.addEventListener("click", e => {
     if (sheet.edit) { closeSheet(); render(); toast("Saved"); } else { sheet.mode = "search"; sheet.edit = null; pickFood(food); }
     return;
   }
+  const lm = t.closest("[data-logmeal]"); if (lm) { const m = (meals.items || []).find(x => x.id === lm.dataset.logmeal); if (m) { const meal = sheet ? sheet.meal : (ui.day === today() ? mealNow() : "snack"); logMeal(m, meal); if (sheet) closeSheet(); toast(`Logged ${m.name}`); } return; }
+  const dm = t.closest("[data-delmeal]"); if (dm) { e.stopPropagation(); if (confirm("Delete this saved meal?")) deleteMeal(dm.dataset.delmeal); return; }
+  const cm = t.closest("[data-copymeal]"); if (cm) { const k = cm.dataset.copymeal; dayEntries(addDays(ui.day, -1)).filter(x => (x.meal || "snack") === k).forEach(x => addEntry(ui.day, copyEntry(x))); toast("Copied"); return; }
+  if (t.closest("[data-copyday]")) { dayEntries(addDays(ui.day, -1)).forEach(x => addEntry(ui.day, copyEntry(x))); toast("Copied the whole day"); return; }
+  const sv = t.closest("[data-savemeal]"); if (sv) { const k = sv.dataset.savemeal, es = dayEntries(ui.day).filter(x => (x.meal || "snack") === k); const name = prompt("Name this meal", MEALS.find(m => m[0] === k)[1] + ": " + es.map(x => x.name.split(",")[0]).slice(0, 2).join(" + ")); if (name && name.trim()) { saveMeal(name.trim(), es); toast("Saved"); } return; }
+  const en = t.closest("[data-entry]"); if (en && !t.closest("[data-del]")) { openSheet("entry", { entryId: en.dataset.entry }); return; }
+  if (t.closest("[data-saveentry]")) { const e0 = dayEntries(ui.day).find(x => x.id === sheet.entryId); if (e0) replaceEntry(ui.day, entryScaled(e0, sheet.draft)); closeSheet(); toast("Saved"); return; }
+  if (t.closest("[data-delentry]")) { removeEntry(ui.day, sheet.entryId); closeSheet(); toast("Removed"); return; }
+  if (t.closest("[data-againentry]")) { const e0 = dayEntries(ui.day).find(x => x.id === sheet.entryId); if (e0) addEntry(ui.day, copyEntry(entryScaled(e0, sheet.draft))); closeSheet(); toast("Logged again"); return; }
   const ed = t.closest("[data-edit]"); if (ed) { const f = (foods.items || []).find(x => x.id === ed.dataset.edit); if (f) openSheet("new", { edit: f }); return; }
   // one-tap chips on Today
   const ch = t.closest("[data-batch]"); if (ch) { const b = (batches.items || []).find(x => x.id === ch.dataset.batch); if (b) { addEntry(ui.day, makeEntry(Object.assign({ src: "batch" }, b), { portions: 1 }, ui.day === today() ? mealNow() : "snack")); toast(`Logged a portion of ${b.name}`); } return; }
@@ -847,6 +948,16 @@ document.addEventListener("click", e => { if (swallowClick && Date.now() < swall
 document.addEventListener("input", e => {
   const t = e.target;
   if (t.id === "sheet-q") { sheet.q = t.value; if (!USDA) loadUSDA().then(runSearch); else runSearch(); return; }
+  const ei = t.closest("[data-ed]");
+  if (ei && sheet && sheet.mode === "entry" && sheet.draft) {
+    const k = ei.dataset.ed;
+    if (k === "grams") sheet.draft.grams = Math.max(0, +ei.value || 0);
+    else if (k === "portions") sheet.draft.portions = Math.max(0, +ei.value || 0);
+    else if (KEYS.includes(k)) sheet.draft.nums[k] = +ei.value || 0;
+    const e0 = dayEntries(ui.day).find(x => x.id === sheet.entryId), pv = document.querySelector(".preview");
+    if (e0 && pv) { const sc = entryScaled(e0, sheet.draft); pv.innerHTML = `<div>kcal<b>${fmt(sc.kcal)}</b></div><div style="color:var(--protein-t)">Protein<b>${fmt(sc.p)}</b></div><div style="color:var(--carbs-t)">Carbs<b>${fmt(sc.c)}</b></div><div style="color:var(--fat-t)">Fat<b>${fmt(sc.f)}</b></div><div style="color:var(--fibre-t)">Fibre<b>${r1(sc.fib)}</b></div>`; }
+    return;
+  }
   const a = t.closest("[data-amt]");
   if (a && sheet && sheet.pick) {
     const k = a.dataset.amt;
@@ -859,6 +970,7 @@ document.addEventListener("change", e => {
   const t = e.target;
   const a = t.closest("[data-amt]");
   if (a && sheet) { if (a.dataset.amt === "meal") { sheet.meal = a.value; renderSheet(); } if (a.dataset.amt === "keep") sheet.amt.keep = a.checked; return; }
+  const ei = t.closest("[data-ed]"); if (ei && ei.dataset.ed === "meal" && sheet && sheet.draft) { sheet.draft.meal = ei.value; return; }
   const s = t.closest("[data-set]");
   if (s) { const v = +s.value; if (!isNaN(v) && v > 0 || s.dataset.set.startsWith("deficit")) { settings[s.dataset.set] = isNaN(v) ? settings[s.dataset.set] : v; saveSettings(); render(); } }
 });
@@ -872,32 +984,38 @@ async function ensureMonths(days) {
   months.forEach(m => { logs[m] = Object.assign(got["food/log/" + m] || { days: {} }, { __loaded: true }); });
   persist(); render();
 }
+if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 (async function start() {
   render();
   const qp = new URLSearchParams(location.search);
-  if (qp.get("open")) setTimeout(() => { openSheet(qp.get("open")); if (qp.get("q")) { sheet.q = qp.get("q"); renderSheet(); loadUSDA().then(runSearch); } if (qp.get("pick")) { let n = 0; const tryPick = () => { const el = document.querySelector(`[data-pick="${qp.get("pick")}"]`); if (el) el.click(); else if (n++ < 40) setTimeout(tryPick, 200); }; tryPick(); } }, 50);
+  if (qp.get("open")) setTimeout(() => { openSheet(qp.get("open"), qp.get("entry") ? { entryId: qp.get("entry") } : {}); if (qp.get("q")) { sheet.q = qp.get("q"); renderSheet(); loadUSDA().then(runSearch); } if (qp.get("pick")) { let n = 0; const tryPick = () => { const el = document.querySelector(`[data-pick="${qp.get("pick")}"]`); if (el) el.click(); else if (n++ < 40) setTimeout(tryPick, 200); }; tryPick(); } }, 50);
   if (!cookRecipes.length) loadCookbook(null).then(render);
   // ?local: this device only, no sign-in (used for test screenshots)
   if (/[?&]local\b/.test(location.search) || !(await Cloud.connect().catch(() => false))) { setSync("On this device only"); return; }
   setSync("Syncing…");
   try {
     const months = [...new Set([0, -16].map(n => monthOf(addDays(today(), n))).concat(monthOf(ui.day)))];
-    const got = await Cloud.readMany(["food/foods", "food/settings", "cook/batches", "cook/plan", "cook/recipes", "relay/health", "config/habits"].concat(months.map(m => "food/log/" + m)));
+    const got = await Cloud.readMany(["food/foods", "food/meals", "food/settings", "cook/batches", "cook/plan", "cook/recipes", "relay/health", "config/habits"].concat(months.map(m => "food/log/" + m)));
     if (got["cook/plan"]) { cookPlan = got["cook/plan"]; local.set("cookplan", cookPlan); }
     loadCookbook(got["cook/recipes"]).then(render);
     if (got["food/foods"]) foods = got["food/foods"];
+    if (got["food/meals"]) { meals = got["food/meals"]; local.set("meals", meals); }
     if (got["food/settings"]) settings = Object.assign({}, DEFAULTS, got["food/settings"]);
     if (got["cook/batches"]) { batches = got["cook/batches"]; local.set("batches", batches); }
     if (got["relay/health"]) { health = got["relay/health"]; local.set("health", health); }
     if (got["config/habits"]) { habits = got["config/habits"]; local.set("habits", habits); }
     months.forEach(m => logs[m] = Object.assign(got["food/log/" + m] || { days: {} }, { __loaded: true }));
+    // changes made offline go on top of what the server has
+    queue.forEach(op => { const m = monthOf(op.day); if (logs[m]) logs[m] = Object.assign(applyOp(logs[m], op), { __loaded: true }); });
     persist(); setSync("");
+    flush();
   } catch (e) { setSync("Couldn't sync"); }
   render();
   Cloud.watch((path, data) => {
-    if (saving || !data) return;
+    if (saving || !data || (queue.length && path.startsWith("food/log/"))) return;
     if (path.startsWith("food/log/")) { logs[path.slice(9)] = Object.assign(data, { __loaded: true }); persist(); render(); }
     else if (path === "food/foods") { foods = data; persist(); render(); }
+    else if (path === "food/meals") { meals = data; local.set("meals", meals); render(); }
     else if (path === "cook/batches") { batches = data; local.set("batches", batches); render(); }
     else if (path === "cook/plan") { cookPlan = data; local.set("cookplan", cookPlan); render(); }
     else if (path === "relay/health") { health = data; local.set("health", health); render(); }
