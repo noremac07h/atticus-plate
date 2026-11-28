@@ -37,11 +37,18 @@ const schema = {
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
-  let body: { image?: string; note?: string };
+  let body: { image?: string; note?: string; place?: string };
   try { body = await req.json(); } catch { return json({ error: "Send a photo." }, 400); }
   const image = body.image ?? "";
   if (!image || image.length > 3_000_000) return json({ error: "Send one photo under about 2 MB." }, 400);
-  const note = (body.note ?? "").slice(0, 200);
+  const note = (body.note ?? "").slice(0, 300);
+  const places: Record<string, string> = {
+    restaurant: "It's from a restaurant: assume restaurant portions and the oil, butter and sauce restaurants use.",
+    takeaway: "It's a takeaway: assume takeaway portions and frying oil.",
+    homemade: "It's homemade by the person: assume plain home cooking with modest oil and normal portions.",
+    someone: "Someone else cooked it at home: assume generous home cooking.",
+  };
+  const place = places[body.place ?? ""] ?? "";
 
   const response = await client.beta.messages.create({
     model: "claude-opus-5-5",
@@ -60,7 +67,9 @@ Deno.serve(async (req) => {
           "estimate for that weight. List cooking oil, butter, dressings and sauces you can see or that a restaurant " +
           "would use as their own items (e.g. \"oil olive\", 10 g). Only what's on the plate or in the glass. If " +
           "there's no food, return no items. In note, one short sentence on what's least certain." +
-          (note ? `\nThe person says it is: ${note}` : "") },
+          (place ? "\n" + place : "") +
+          (note ? `\nThe person's own details, which win over what you see (cut, skin, sauce on the side, ` +
+            `what they didn't eat, the dish's name): ${note}` : "") },
       ],
     }],
   });

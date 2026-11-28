@@ -301,9 +301,9 @@ const Cloud = (function () {
   function watch(cb) { if (!uid) return; sb.channel("plate-" + uid).on("postgres_changes", { event: "*", schema: "public", table: "docs", filter: "user_id=eq." + uid }, p => { const path = (p.new && p.new.path) || (p.old && p.old.path); if (path) cb(path, p.eventType === "DELETE" ? null : p.new.data); }).subscribe(); }
   /* A photo of a plate → an estimate, by Claude through the "estimate-food"
      Supabase function (the API key lives there, never in the page). */
-  async function estimate(image, note) {
+  async function estimate(image, note, place) {
     if (!uid) throw new Error("Sign in to use photo estimates.");
-    const r = await sb.functions.invoke("estimate-food", { body: { image, note } });
+    const r = await sb.functions.invoke("estimate-food", { body: { image, note, place } });
     if (r.error) throw r.error;
     return r.data;
   }
@@ -903,7 +903,10 @@ function outEntry(name, kcal, meal, macros) {
            kind: "estimate", est: true, kcal: Math.round(kcal), p: r1(m.p), c: r1(m.c), f: r1(m.f), fib: r1(m.fib) };
 }
 function outPanel() {
-  const o = sheet.out || (sheet.out = { name: "", photo: null, busy: false, err: "", scale: 1 });
+  const o = sheet.out || (sheet.out = { name: "", place: local.get("place", "restaurant"), photo: null, image: null, busy: false, err: "", scale: 1 });
+  const places = [["restaurant", "Restaurant"], ["takeaway", "Takeaway"], ["homemade", "Homemade"], ["someone", "Someone else's"]];
+  const placeSeg = `<div class="seg" style="margin:0 0 10px">${places.map(([k, l]) => `<button data-place="${k}" aria-pressed="${o.place === k}">${l}</button>`).join("")}</div>`;
+  const details = `<label class="full">Details (optional, they win over the photo)<input data-out="name" value="${esc(o.name)}" placeholder="e.g. turkey, dark meat, skin on; dressing on the side; left half the chips"></label>`;
   const mealSel = `<select data-out="meal">${MEALS.map(([k, l]) => `<option value="${k}"${sheet.meal === k ? " selected" : ""}>${l}</option>`).join("")}</select>`;
   if (o.photo) {
     const items = o.photo.items || [], tot = items.reduce((a, i) => (KEYS.forEach(k => a[k] += (i[k] || 0) * o.scale), a), { kcal: 0, p: 0, c: 0, f: 0, fib: 0 });
@@ -911,15 +914,18 @@ function outPanel() {
       <div class="card" style="margin-top:10px">${items.map((i, n) => `<div class="entry"><div class="main"><div class="name">${esc(i.name)}</div><div class="meta"><span>about ${fmt(i.grams * o.scale)} g</span><span class="p">P ${fmt(i.p * o.scale)}</span><span>${i.src ? "USDA: " + esc(i.src) : "estimate"}</span></div></div><span class="kcal">${fmt(i.kcal * o.scale)}</span><button class="x" data-outrm="${n}" aria-label="Remove">×</button></div>`).join("")}</div>
       <div class="presets" style="margin-top:10px">${[[.75, "Smaller"], [1, "As shown"], [1.25, "Bigger"]].map(([v, l]) => `<button data-outscale="${v}" aria-pressed="${o.scale === v}">${l}</button>`).join("")}</div>
       <div class="preview"><div>kcal<b>${fmt(tot.kcal)}</b></div><div style="color:var(--protein-t)">Protein<b>${fmt(tot.p)}</b></div><div style="color:var(--carbs-t)">Carbs<b>${fmt(tot.c)}</b></div><div style="color:var(--fat-t)">Fat<b>${fmt(tot.f)}</b></div><div style="color:var(--fibre-t)">Fibre<b>${r1(tot.fib)}</b></div></div>
+      <div class="form" style="margin-top:12px">${details}</div>
+      <button class="btn plain wide" data-outagain="1" style="margin-bottom:8px"${o.busy ? " disabled" : ""}>${o.busy ? "Re-estimating…" : "Re-estimate with these details"}</button>
+      ${o.err ? `<p class="note" style="color:var(--warn)">${esc(o.err)}</p>` : ""}
       <div class="amt-row">${mealSel}</div>
       <button class="btn wide" data-outlog="photo">Add to ${MEALS.find(m => m[0] === sheet.meal)[1].toLowerCase()}</button>
       <button class="btn plain wide" data-outreset="1" style="margin-top:8px">Back</button></div>`;
   }
-  return `<label class="btn wide photo${o.busy ? " busy" : ""}">${icon.camera}${o.busy ? "Looking at your plate…" : "Take a photo of your plate"}<input type="file" accept="image/*" capture="environment" data-photo hidden ${o.busy ? "disabled" : ""}></label>
+  return `${placeSeg}<label class="btn wide photo${o.busy ? " busy" : ""}">${icon.camera}${o.busy ? "Looking at your plate…" : "Take a photo of your plate"}<input type="file" accept="image/*" capture="environment" data-photo hidden ${o.busy ? "disabled" : ""}></label>
     ${o.err ? `<p class="note" style="color:var(--warn)">${esc(o.err)}</p>` : `<p class="note">Claude estimates what's on it and how much. You can adjust before adding.</p>`}
-    <div class="form"><label class="full">What is it? (optional, helps the estimate)<input data-out="name" value="${esc(o.name)}" placeholder="e.g. Chicken burrito bowl, Nando's"></label><label>Meal${mealSel}</label></div>
+    <div class="form">${details}<label>Meal${mealSel}</label></div>
     <div class="group-t">Or a rough size</div>
-    <div class="card">${OUT_SIZES.map(([l, k, hint]) => `<button class="res" data-outsize="${k}"><div class="main"><div class="name">${l}</div><div class="meta">${hint}</div></div><span class="kcal">~${fmt(k)}</span><span class="go">Add</span></button>`).join("")}</div>`;
+    <div class="card">${OUT_SIZES.map(([l, k, hint]) => `<button class="res" data-outsize="${k}"><div class="main"><div class="name">${l}</div><div class="meta">${hint}</div></div><span class="kcal">~${fmt(k * (o.place === "homemade" ? .8 : 1))}</span><span class="go">Add</span></button>`).join("")}</div>`;
 }
 /* Downscale to 1024 px JPEG before sending: enough to see the plate, small to send. */
 function shrinkPhoto(file) {
@@ -956,8 +962,9 @@ function photoItem(i) {
 async function estimatePhoto(file) {
   const o = sheet.out; o.busy = true; o.err = ""; renderSheet();
   try {
-    const image = await shrinkPhoto(file);
-    const r = await Cloud.estimate(image, o.name);
+    const image = file ? await shrinkPhoto(file) : o.image;   // no file: the same photo again, with new details
+    o.image = image;
+    const r = await Cloud.estimate(image, o.name, o.place);
     if (!sheet || sheet.mode !== "out") return;
     if (!r || !Array.isArray(r.items) || !r.items.length) throw new Error(r && r.error || "Couldn't see any food in that photo.");
     await loadUSDA().catch(() => null);
@@ -1105,9 +1112,11 @@ document.addEventListener("click", e => {
   if (t.closest("[data-againentry]")) { const e0 = dayEntries(ui.day).find(x => x.id === sheet.entryId); if (e0) addEntry(ui.day, copyEntry(entryScaled(e0, sheet.draft))); closeSheet(); toast("Logged again"); return; }
   const ed = t.closest("[data-edit]"); if (ed) { const f = (foods.items || []).find(x => x.id === ed.dataset.edit); if (f) { if (f.ingredients) openBuild(f); else openSheet("new", { edit: f }); } return; }
   const mk = t.closest("[data-markday]"); if (mk) { markDay(mk.dataset.markday, mk.dataset.how || null); toast(mk.dataset.how === "untracked" ? "Left out of your averages" : mk.dataset.how ? "Thanks, counted as complete" : "Counted again"); return; }
-  const os = t.closest("[data-outsize]"); if (os && sheet && sheet.out) { const k = +os.dataset.outsize; addEntry(ui.day, outEntry(sheet.out.name.trim() || "Eating out (rough size)", k, sheet.meal)); toast("Added about " + fmt(k) + " kcal"); closeSheet(); render(); return; }
+  const os = t.closest("[data-outsize]"); if (os && sheet && sheet.out) { const k = Math.round(+os.dataset.outsize * (sheet.out.place === "homemade" ? .8 : 1)); addEntry(ui.day, outEntry(sheet.out.name.trim() || "Eating out (rough size)", k, sheet.meal)); toast("Added about " + fmt(k) + " kcal"); closeSheet(); render(); return; }
   const orm = t.closest("[data-outrm]"); if (orm && sheet && sheet.out && sheet.out.photo) { sheet.out.photo.items.splice(+orm.dataset.outrm, 1); renderSheet(); return; }
   const osc = t.closest("[data-outscale]"); if (osc && sheet && sheet.out) { sheet.out.scale = +osc.dataset.outscale; renderSheet(); return; }
+  const pl = t.closest("[data-place]"); if (pl && sheet && sheet.out) { sheet.out.place = pl.dataset.place; local.set("place", pl.dataset.place); renderSheet(); return; }
+  if (t.closest("[data-outagain]") && sheet && sheet.out && sheet.out.image && !sheet.out.busy) { estimatePhoto(null); return; }
   if (t.closest("[data-outreset]") && sheet && sheet.out) { sheet.out.photo = null; renderSheet(); return; }
   if (t.closest("[data-outlog]") && sheet && sheet.out && sheet.out.photo) {
     const o = sheet.out, n = o.photo.items.length;
