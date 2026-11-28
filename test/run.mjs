@@ -1,0 +1,38 @@
+// node test/run.mjs: checks Plate's burn projection and recipe builder.
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import { pick } from "./pick.mjs";
+const page = fileURLToPath(new URL("../index.html", import.meta.url));
+let failed = 0;
+const t = (name, fn) => { try { fn(); console.log("ok  ", name); } catch (e) { failed++; console.log("FAIL", name, "\n     ", e.message); } };
+
+const settings = { weightKg: 78, heightCm: 175, age: 25, activity: 1.55 };
+const b = pick(page, ["r1", "fmt", "bmrFallback", "burnFor"], { settings, health: null, today: () => "2026-11-28" });
+const full = (date, basal, active) => ({ date, basal, active, total: basal + active, today: false, partial: false });
+
+t("no watch data: estimate from height, weight and age", () => {
+  b.health = null;
+  assert.equal(Math.round(b.burnFor("2026-11-28").burn), Math.round((10 * 78 + 6.25 * 175 - 5 * 25 + 5) * 1.55));
+});
+t("today is projected like Garmin: a day's resting + active so far", () => {
+  b.health = { energy: [full("2026-11-26", 1840, 100), full("2026-11-27", 1860, 900), { date: "2026-11-28", basal: 900, active: 400, total: 1300, today: true }] };
+  const r = b.burnFor("2026-11-28");
+  assert.equal(Math.round(r.burn), 1850 + 400);
+  assert.ok(r.live);
+});
+t("past days use what the watch recorded", () => {
+  assert.equal(b.burnFor("2026-11-27").burn, 2760);
+});
+
+const k = pick(page, ["r1", "KEYS", "uid", "buildTotals", "builtFood"]);
+t("a built recipe is per 100 g with a one-portion serving", () => {
+  const f = k.builtFood({ id: null, name: "Bowls", servings: 2, items: [
+    { name: "Chicken", g: 400, per100: { kcal: 150, p: 25, c: 0, f: 5, fib: 0 } },
+    { name: "Rice", g: 200, per100: { kcal: 130, p: 2.5, c: 28, f: 0.3, fib: 0.4 } }] });
+  assert.equal(f.serving.g, 300);
+  assert.equal(Math.round(f.per100.kcal * 3), (600 + 260) / 2);   // one portion = 300 g = half of 860 kcal
+  assert.equal(k.builtFood({ name: "", servings: 1, items: [] }), null);
+});
+
+console.log(failed ? `${failed} failed` : "all passed");
+process.exit(failed ? 1 : 0);
