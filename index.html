@@ -908,7 +908,7 @@ function outPanel() {
   if (o.photo) {
     const items = o.photo.items || [], tot = items.reduce((a, i) => (KEYS.forEach(k => a[k] += (i[k] || 0) * o.scale), a), { kcal: 0, p: 0, c: 0, f: 0, fib: 0 });
     return `<div class="amount"><h3>From your photo</h3><div class="src">${esc(o.photo.note || "An estimate: restaurant portions vary, so treat it as a guide.")}</div>
-      <div class="card" style="margin-top:10px">${items.map((i, n) => `<div class="entry"><div class="main"><div class="name">${esc(i.name)}</div><div class="meta"><span>about ${fmt(i.grams * o.scale)} g</span><span class="p">P ${fmt(i.p * o.scale)}</span></div></div><span class="kcal">${fmt(i.kcal * o.scale)}</span><button class="x" data-outrm="${n}" aria-label="Remove">×</button></div>`).join("")}</div>
+      <div class="card" style="margin-top:10px">${items.map((i, n) => `<div class="entry"><div class="main"><div class="name">${esc(i.name)}</div><div class="meta"><span>about ${fmt(i.grams * o.scale)} g</span><span class="p">P ${fmt(i.p * o.scale)}</span><span>${i.src ? "USDA: " + esc(i.src) : "estimate"}</span></div></div><span class="kcal">${fmt(i.kcal * o.scale)}</span><button class="x" data-outrm="${n}" aria-label="Remove">×</button></div>`).join("")}</div>
       <div class="presets" style="margin-top:10px">${[[.75, "Smaller"], [1, "As shown"], [1.25, "Bigger"]].map(([v, l]) => `<button data-outscale="${v}" aria-pressed="${o.scale === v}">${l}</button>`).join("")}</div>
       <div class="preview"><div>kcal<b>${fmt(tot.kcal)}</b></div><div style="color:var(--protein-t)">Protein<b>${fmt(tot.p)}</b></div><div style="color:var(--carbs-t)">Carbs<b>${fmt(tot.c)}</b></div><div style="color:var(--fat-t)">Fat<b>${fmt(tot.f)}</b></div><div style="color:var(--fibre-t)">Fibre<b>${r1(tot.fib)}</b></div></div>
       <div class="amt-row">${mealSel}</div>
@@ -932,6 +932,27 @@ function shrinkPhoto(file) {
     img.src = url;
   });
 }
+/* Each item's nutrition from the USDA table. Of the top matches for its
+   search words, the one closest to Claude's calorie guess wins, if it's
+   within a third either way (a quarter once words had to be dropped to find
+   anything). Otherwise the item keeps the guess, split in typical restaurant
+   proportions: better than confidently logging the wrong food. */
+function photoItem(i) {
+  const g = Math.max(0, +i.grams || 0), guess = Math.max(0, +i.kcal || 0);
+  const all = String(i.usda || i.name || "").split(/\s+/).filter(Boolean);
+  for (let n = all.length; n > 0; n--) {
+    const found = searchUSDA(all.slice(0, n).join(" ")).slice(0, 8);
+    if (!found.length) continue;
+    const off = f => guess ? Math.abs(Math.log(((f.per100.kcal || 0) * g / 100 + 1) / (guess + 1))) : 0;
+    const best = found.reduce((a, f) => off(f) < off(a) ? f : a, found[0]);
+    if (off(best) > Math.log(n === all.length ? 1.34 : 1.25)) continue;
+    const per = best.per100, out = { name: i.name, grams: g, kcal: (per.kcal || 0) * g / 100, src: best.name };
+    ["p", "c", "f", "fib"].forEach(k => out[k] = (per[k] || 0) * g / 100);
+    out.m = {}; MICROS.forEach(([k]) => { if (per[k] != null) out.m[k] = per[k] * g / 100; });
+    return out;
+  }
+  return { name: i.name, grams: g, kcal: guess, p: guess * .18 / 4, c: guess * .42 / 4, f: guess * .40 / 9, fib: guess / 1000 * 8, src: null };
+}
 async function estimatePhoto(file) {
   const o = sheet.out; o.busy = true; o.err = ""; renderSheet();
   try {
@@ -939,6 +960,8 @@ async function estimatePhoto(file) {
     const r = await Cloud.estimate(image, o.name);
     if (!sheet || sheet.mode !== "out") return;
     if (!r || !Array.isArray(r.items) || !r.items.length) throw new Error(r && r.error || "Couldn't see any food in that photo.");
+    await loadUSDA().catch(() => null);
+    r.items = r.items.map(photoItem);
     o.photo = r; o.scale = 1;
   } catch (e) { if (sheet && sheet.out) sheet.out.err = (e && e.message) || "That didn't work. Try again, or pick a rough size."; }
   if (sheet && sheet.out) { sheet.out.busy = false; renderSheet(); }
@@ -1088,7 +1111,7 @@ document.addEventListener("click", e => {
   if (t.closest("[data-outreset]") && sheet && sheet.out) { sheet.out.photo = null; renderSheet(); return; }
   if (t.closest("[data-outlog]") && sheet && sheet.out && sheet.out.photo) {
     const o = sheet.out, n = o.photo.items.length;
-    o.photo.items.forEach(i => addEntry(ui.day, Object.assign(outEntry(i.name, i.kcal * o.scale, sheet.meal, { p: i.p * o.scale, c: i.c * o.scale, f: i.f * o.scale, fib: (i.fib || 0) * o.scale }), { kind: "photo", grams: Math.round(i.grams * o.scale) })));
+    o.photo.items.forEach(i => addEntry(ui.day, Object.assign(outEntry(i.name, i.kcal * o.scale, sheet.meal, { p: i.p * o.scale, c: i.c * o.scale, f: i.f * o.scale, fib: (i.fib || 0) * o.scale }), { kind: "photo", grams: Math.round(i.grams * o.scale) }, i.m ? { m: Object.fromEntries(Object.entries(i.m).map(([k, v]) => [k, r1(v * o.scale)])) } : {})));
     toast(`Added ${n} item${n === 1 ? "" : "s"} from the photo`); closeSheet(); render(); return;
   }
   const ai = t.closest("[data-addingr]"); if (ai && sheet && sheet.build) { const f = findFood(ai.dataset.addingr); if (f) { const g = f.serving ? f.serving.g : f.portions && f.portions[0] ? f.portions[0][1] : 100;

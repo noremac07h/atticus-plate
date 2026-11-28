@@ -1,5 +1,6 @@
-// estimate-food: a photo of a plate → what's on it, with a weight and
-// nutrition per item. Called by Plate with the user's Supabase sign-in
+// estimate-food: a photo of a plate → what's on it, with a weight per item,
+// USDA search words, and a calorie guess. Plate takes the nutrition from its
+// USDA table (the guess is only a check and a fallback). Called by Plate with the user's Supabase sign-in
 // (the function gateway checks it), so only that account can use it and the
 // Anthropic API key never reaches the page. The photo isn't stored.
 import Anthropic from "npm:@anthropic-ai/sdk";
@@ -18,13 +19,10 @@ const item = {
   properties: {
     name: { type: "string" },
     grams: { type: "number" },
+    usda: { type: "string" },
     kcal: { type: "number" },
-    p: { type: "number" },
-    c: { type: "number" },
-    f: { type: "number" },
-    fib: { type: "number" },
   },
-  required: ["name", "grams", "kcal", "p", "c", "f", "fib"],
+  required: ["name", "grams", "usda", "kcal"],
   additionalProperties: false,
 };
 const schema = {
@@ -47,7 +45,7 @@ Deno.serve(async (req) => {
 
   const response = await client.beta.messages.create({
     model: "claude-opus-5-5",
-    max_tokens: 4000,
+    max_tokens: 2000,
     betas: ["server-side-fallback-2026-07-01"],
     fallbacks: "default",
     output_config: { effort: "low", format: { type: "json_schema", schema } },
@@ -56,11 +54,12 @@ Deno.serve(async (req) => {
       content: [
         { type: "image", source: { type: "base64", media_type: "image/jpeg", data: image } },
         { type: "text", text:
-          "Estimate the food in this photo for a calorie tracker. List each separate food or drink as an item with its " +
-          "likely weight in grams as served, and its calories, protein (p), carbs (c), fat (f) and fibre (fib) in grams " +
-          "for that weight. Restaurant food usually has more oil and butter than home cooking: count it. Only what's " +
-          "on the plate or in the glass, not empty dishes. If there's no food, return no items. Put one short sentence " +
-          "in note on what's least certain (e.g. the sauce, the portion)." +
+          "Estimate the food in this photo for a calorie tracker. List each separate food or drink as an item: a short " +
+          "name, its likely weight in grams as served, usda: 2 to 4 plain words that would find it in the USDA food " +
+          "list (e.g. \"chicken breast roasted\", \"rice white cooked\", \"french fries\", \"beer\"), and your calorie " +
+          "estimate for that weight. List cooking oil, butter, dressings and sauces you can see or that a restaurant " +
+          "would use as their own items (e.g. \"oil olive\", 10 g). Only what's on the plate or in the glass. If " +
+          "there's no food, return no items. In note, one short sentence on what's least certain." +
           (note ? `\nThe person says it is: ${note}` : "") },
       ],
     }],

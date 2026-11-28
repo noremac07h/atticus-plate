@@ -34,5 +34,21 @@ t("a built recipe is per 100 g with a one-portion serving", () => {
   assert.equal(k.builtFood({ name: "", servings: 1, items: [] }), null);
 });
 
+const ph = pick(page, ["searchUSDA", "MICROS", "photoItem"], { USDA: [
+  { id: "usda-1", name: "Rice, white, long-grain, cooked", lc: "rice, white, long-grain, cooked", per100: { kcal: 130, p: 2.7, c: 28, f: 0.3, fib: 0.4 } },
+  { id: "usda-2", name: "Chicken, breast, meat only, roasted", lc: "chicken, breast, meat only, roasted", per100: { kcal: 165, p: 31, c: 0, f: 3.6, fib: 0 } }] });
+t("photo items take USDA nutrition when the match agrees with Claude's guess", () => {
+  const r = ph.photoItem({ name: "Rice", grams: 200, usda: "rice white cooked", kcal: 280 });
+  assert.equal(Math.round(r.kcal), 260); assert.equal(r.src, "Rice, white, long-grain, cooked");
+});
+t("search words are dropped from the end until something matches", () => {
+  const r = ph.photoItem({ name: "Chicken", grams: 150, usda: "chicken breast grilled peri", kcal: 260 });
+  assert.equal(r.src, "Chicken, breast, meat only, roasted");
+});
+t("a match far from Claude's guess keeps the guess", () => {
+  const r = ph.photoItem({ name: "Rice pudding", grams: 200, usda: "rice", kcal: 700 });
+  assert.equal(r.src, null); assert.equal(r.kcal, 700);
+});
+
 console.log(failed ? `${failed} failed` : "all passed");
 process.exit(failed ? 1 : 0);
