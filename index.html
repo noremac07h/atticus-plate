@@ -315,10 +315,46 @@ const Cloud = (function () {
     return data;
   }
   function watch(cb) { if (!uid) return; sb.channel("plate-" + uid).on("postgres_changes", { event: "*", schema: "public", table: "docs", filter: "user_id=eq." + uid }, p => { const path = (p.new && p.new.path) || (p.old && p.old.path); if (path) cb(path, p.eventType === "DELETE" ? null : p.new.data); }).subscribe(); }
+  /* Claude through Atticus first: it answers on the Claude Pro plan. The
+     Supabase function (the API key, which costs money) is only the fallback,
+     for when Atticus is off, asleep, slow, or Pro can't answer. The page
+     marks itself open (relay/food) so Atticus checks every 2 s. */
+  function markOpen() {
+    if (!uid || document.hidden) return;
+    change("relay/food", () => ({ until: new Date(Date.now() + 120000).toISOString() })).catch(() => {});
+  }
+  setInterval(markOpen, 60000);
+  document.addEventListener("visibilitychange", markOpen);
+  async function viaAtticus(fn, body) {
+    try {
+      const mac = await sb.from("docs").select("data").eq("path", "relay/mac").maybeSingle();
+      const hb = mac.data && mac.data.data;
+      if (!hb || hb.asleep === true || !(Date.now() - Date.parse(hb.at) < 90000)) return null;
+      markOpen();
+      const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, "0")).join("");
+      const path = "foodai/" + id;
+      const ins = await sb.from("docs").insert({ user_id: uid, path, data: { status: "pending", fn, body, at: new Date().toISOString() }, version: 1 });
+      if (ins.error) return null;
+      const done = () => sb.from("docs").delete().eq("path", path).then(() => {}, () => {});
+      const started = Date.now();
+      for (;;) {
+        await new Promise(r => setTimeout(r, 1500));
+        const r = await sb.from("docs").select("data").eq("path", path).maybeSingle();
+        const d = r.data && r.data.data;
+        const waited = Date.now() - started;
+        if (d && d.status === "done") { done(); return d.result; }
+        if (!d || d.status === "error") { done(); return null; }
+        if (d.status === "pending" && waited > 20000) { done(); return null; }   // nobody picked it up
+        if (waited > 90000) { done(); return null; }
+      }
+    } catch (e) { return null; }
+  }
   /* A photo of a plate → an estimate, by Claude through the "estimate-food"
      Supabase function (the API key lives there, never in the page). */
   async function estimate(image, note, place) {
     if (!uid) throw new Error("Sign in to use photo estimates.");
+    const pro = await viaAtticus("estimate-food", { image, note, place });
+    if (pro) return pro;
     const r = await sb.functions.invoke("estimate-food", { body: { image, note, place } });
     if (r.error) throw r.error;
     return r.data;
@@ -326,6 +362,8 @@ const Cloud = (function () {
   /* A photo of a packet's nutrition label → per-100 g values ("read-label" function). */
   async function readLabel(image, day) {
     if (!uid) throw new Error("Sign in to read labels from a photo.");
+    const pro = await viaAtticus("read-label", { image, today: day });
+    if (pro) return pro;
     const r = await sb.functions.invoke("read-label", { body: { image, today: day } });
     if (r.error) throw new Error("Couldn't read the label just now. Try again, or type it in.");
     return r.data;
