@@ -50,5 +50,14 @@ t("a match far from Claude's guess keeps the guess", () => {
   assert.equal(r.src, null); assert.equal(r.kcal, 700);
 });
 
+t("a barcode named in the Cookbook pantry is known here, shop-packed meat by its product digits", () => {
+  const pantry = { items: [], codes: { "2123456": { name: "Chicken thighs", nut: { kcal: 177, p: 18, f: 11.5, serving_g: 150 } }, "5000000000001": { name: "Mystery jar" } } };
+  const c = pick(page, ["barcodeKey", "pantryCodeFood"], { pantry });
+  const f = c.pantryCodeFood("2123456012347");
+  assert.equal(f.name, "Chicken thighs"); assert.equal(f.per100.kcal, 177); assert.equal(f.portions[0][1], 150);
+  assert.equal(c.pantryCodeFood("5000000000001").noNut, true);
+  assert.equal(c.pantryCodeFood("5099999999999"), null);
+});
+
 console.log(failed ? `${failed} failed` : "all passed");
 process.exit(failed ? 1 : 0);
