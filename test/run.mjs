@@ -59,5 +59,29 @@ t("a barcode named in the Cookbook pantry is known here, shop-packed meat by its
   assert.equal(c.pantryCodeFood("5099999999999"), null);
 });
 
+const dk = pick(page, ["r1", "KEYS", "uid", "DRINKS", "OZ", "drinkType", "isDrink", "ozOf", "vol", "drinkEntry", "fluids"]);
+t("water is volume only: no calories", () => {
+  const e = dk.drinkEntry("water", 710, "Owala bottle");
+  assert.equal(e.kind, "drink"); assert.equal(e.meal, "drink"); assert.equal(e.ml, 710); assert.equal(e.amount, "Owala bottle");
+  assert.equal(e.kcal, 0); assert.equal(e.c, 0); assert.equal(e.m, undefined);
+});
+t("a can of pop counts its calories and sugar", () => {
+  const e = dk.drinkEntry("pop", 330);
+  assert.equal(e.kcal, Math.round(42 * 3.3)); assert.equal(e.c, 35); assert.equal(e.m.sug, 35);
+});
+t("an unknown drink type is Other, with no calories", () => {
+  const e = dk.drinkEntry("kombucha", 200);
+  assert.equal(e.drink, "other"); assert.equal(e.kcal, 0);
+});
+t("fluids add up by type and ignore food", () => {
+  const list = [dk.drinkEntry("water", 710), dk.drinkEntry("water", 250), dk.drinkEntry("pop", 330), { kind: "usda", grams: 200, kcal: 300 }];
+  const f = dk.fluids(list);
+  assert.equal(f.ml, 1290); assert.equal(f.by.water, 960); assert.equal(f.by.pop, 330);
+});
+t("24 oz is about 710 ml, and volumes read in ml or L", () => {
+  assert.equal(Math.round(24 * dk.OZ), 710); assert.equal(dk.ozOf(710), 24);
+  assert.equal(dk.vol(330), "330 ml"); assert.equal(dk.vol(1290), "1.29 L");
+});
+
 console.log(failed ? `${failed} failed` : "all passed");
 process.exit(failed ? 1 : 0);

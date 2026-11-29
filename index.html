@@ -26,6 +26,7 @@
     --head: #2B3646; --head-ink: #F2F0EA;
     --protein: #3D6FD0; --carbs: #D4962A; --fat: #C9566E; --fibre: #2C9A94;
     --protein-t: #2A55A8; --carbs-t: #93620F; --fat-t: #A33A52; --fibre-t: #1D7570;
+    --water: #3A8FC9; --water-t: #22689A;
     --zone: #E1E6EF; --zone-line: #8C9BB8; --warn: #B3401F;
     --max: 1180px; --gutter: clamp(16px, 3.5vw, 32px);
     --display: "Bricolage Grotesque", ui-sans-serif, -apple-system, BlinkMacSystemFont, sans-serif;
@@ -38,6 +39,7 @@
       --head: #1B222C; --head-ink: #E9ECEF;
       --protein: #6A93E6; --carbs: #E2A94A; --fat: #DE7A90; --fibre: #4CB8B1;
       --protein-t: #93B1EE; --carbs-t: #EDC27A; --fat-t: #EDA0B1; --fibre-t: #7DD0CA;
+      --water: #5BB0E6; --water-t: #8CC8EE;
       --zone: #262C38; --zone-line: #7A89A8; --warn: #F0896A;
     }
   }
@@ -115,6 +117,19 @@
   .chip { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 6px 12px; font-size: 13.5px; font-weight: 600; display: inline-flex; gap: 6px; align-items: baseline; }
   .chip span { color: var(--ink-3); font-weight: 600; font-size: 12.5px; }
   .chip.fridge { border-color: color-mix(in srgb, var(--fibre) 45%, var(--line)); }
+
+  /* fluids */
+  .fluids { margin-top: 12px; padding: 12px 14px 14px; border-top: 4px solid var(--water); --c: var(--water); }
+  .fl-top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .fl-top .k { font-size: 13px; font-weight: 650; color: var(--water-t); }
+  .fl-top .v { font: 750 26px/1.1 var(--display); font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+  .fl-top .v small { font: 600 13px var(--font); color: var(--ink-3); margin-left: 2px; letter-spacing: 0; }
+  .fl-top .left { margin-left: auto; font-size: 13px; color: var(--ink-2); }
+  .fl-by { font-size: 12.5px; color: var(--ink-2); margin-top: 6px; }
+  .fluids .presets { margin-top: 10px; }
+  .fluids .presets button { font-weight: 600; border-color: color-mix(in srgb, var(--water) 40%, var(--line)); }
+  .fluids .presets button span { color: var(--ink-3); font-size: 12px; margin-left: 4px; }
+  .fluids .presets button.other { border-style: dashed; }
 
   /* meals */
   .meal { margin-top: 14px; overflow: hidden; }
@@ -260,7 +275,8 @@
    Tracker and Cookbook; version-checked writes):
      food/log/YYYY-MM  — { days: { date: [entries] } }, one doc a month
      food/foods        — your saved foods (scanned or typed labels)
-     food/settings     — targets and profile
+     food/settings     — targets and profile (fluidGoal: ml a day)
+     food/drinks       — drink presets { presets: [{ id, name, ml, drink }] }
      cook/batches      — cooked batches from the Cookbook (read)
      relay/health      — daily energy burned, from the phone (read)
      config/habits, log/entries — to tick a linked habit (e.g. psyllium)
@@ -336,7 +352,7 @@ let toastTimer;
 function toast(t) { let el = document.querySelector(".toast"); if (!el) { el = document.createElement("div"); el.className = "toast"; document.body.appendChild(el); } el.textContent = t; el.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => el.hidden = true, 2200); }
 
 /* ---------- state ---------- */
-const DEFAULTS = { deficitMin: 0, deficitMax: 500, protein: 160, proteinMin: 130, fibre: 35, fatMin: 65, fatMax: 85, heightCm: 175, weightKg: 78, age: 25, activity: 1.55 };
+const DEFAULTS = { deficitMin: 0, deficitMax: 500, protein: 160, proteinMin: 130, fibre: 35, fatMin: 65, fatMax: 85, fluidGoal: 3000, heightCm: 175, weightKg: 78, age: 25, activity: 1.55 };
 let settings = Object.assign({}, DEFAULTS, local.get("settings", {}));
 let foods = local.get("foods", { items: [] });
 let logs = local.get("logs", {});            // "YYYY-MM" → { days: {} }
@@ -507,6 +523,59 @@ function deleteFood(id) {
   changeDoc("food/foods", fn, d => { foods = d; persist(); });
 }
 function saveSettings() { local.set("settings", settings); changeDoc("food/settings", () => Object.assign({}, settings)); }
+
+/* ---------- drinks (presets in food/drinks) ----------
+   A drink is a log entry like a food (meal "drink", kind "drink", with ml
+   and its type), so a pop's calories and sugar count in the day's totals
+   and drinks ride the same offline queue. Values are per 100 ml (about
+   1 g a ml). Atticus (ToolExecutor+Plate.swift) keeps a copy of this table
+   and of the default presets: change both together. */
+const DRINKS = [
+  ["water", "Water", {}],
+  ["sparkling", "Sparkling water", {}],
+  ["pop", "Pop", { kcal: 42, c: 10.6, sug: 10.6 }],
+  ["diet", "Diet pop", { kcal: 1 }],
+  ["coffee", "Coffee", { kcal: 1, p: 0.1 }],
+  ["tea", "Tea", { kcal: 1 }],
+  ["milk", "Milk", { kcal: 46, p: 3.5, c: 4.8, f: 1.7, sug: 4.8 }],
+  ["juice", "Juice", { kcal: 45, p: 0.5, c: 10.4, f: 0.1, sug: 9 }],
+  ["sports", "Sports drink", { kcal: 26, c: 6.3, sug: 6.3 }],
+  ["other", "Other", {}],
+];
+const OZ = 29.5735;
+const DEFAULT_PRESETS = [
+  { id: "d-owala", name: "Owala bottle", ml: 710, drink: "water" },
+  { id: "d-shaker", name: "Shaker bottle", ml: 710, drink: "water" },
+  { id: "d-glass", name: "Glass", ml: 250, drink: "water" },
+  { id: "d-can", name: "Can of pop", ml: 330, drink: "pop" },
+];
+let drinks = local.get("drinks", null) || { presets: DEFAULT_PRESETS };
+const drinkType = k => DRINKS.find(d => d[0] === k) || DRINKS[DRINKS.length - 1];
+const isDrink = e => e.kind === "drink";
+const foodOnly = list => list.filter(e => !isDrink(e));
+const vol = ml => ml >= 1000 ? (Math.round(ml / 10) / 100) + " L" : Math.round(ml) + " ml";
+const ozOf = ml => Math.round(ml / OZ);
+function drinkEntry(type, ml, preset) {
+  const [k, label, per] = drinkType(type), f = ml / 100;
+  const e = { id: uid("e"), t: (d => String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"))(new Date()), meal: "drink", kind: "drink", drink: k, name: label, ml: Math.round(ml) };
+  if (preset) e.amount = preset;
+  KEYS.forEach(x => e[x] = r1((per[x] || 0) * f)); e.kcal = Math.round(e.kcal);
+  if (per.sug) e.m = { sug: r1(per.sug * f) };
+  return e;
+}
+/* the day's fluids: total ml and ml by drink type */
+function fluids(list) {
+  const by = {}; let ml = 0;
+  list.filter(isDrink).forEach(e => { ml += e.ml || 0; by[e.drink] = (by[e.drink] || 0) + (e.ml || 0); });
+  return { ml, by };
+}
+function changePresets(fn) {
+  const wrap = doc => { doc.presets = doc.presets || JSON.parse(JSON.stringify(DEFAULT_PRESETS)); return fn(doc); };
+  drinks = wrap(JSON.parse(JSON.stringify(drinks))); local.set("drinks", drinks); render();
+  changeDoc("food/drinks", wrap, d => { drinks = d; local.set("drinks", drinks); });
+}
+function savePreset(p) { changePresets(doc => { doc.presets = doc.presets.filter(x => x.id !== p.id); doc.presets.push(p); return doc; }); }
+function deletePreset(id) { changePresets(doc => { doc.presets = doc.presets.filter(x => x.id !== id); return doc; }); }
 /* tick a linked habit ("habitId" or "habitId:partId") in the Habit Tracker */
 function tickHabit(link, day) {
   if (!Cloud.online || !habits) return;
@@ -696,7 +765,8 @@ function todayView() {
   const left = [tg.lo - t.kcal, tg.hi - t.kcal];
   const leftText = t.kcal > tg.hi ? `${fmt(t.kcal - tg.hi)} over` : left[0] > 0 ? `${fmt(left[0])}–${fmt(left[1])} left` : `${fmt(left[1])} left at most`;
   const p = t.p, pmin = settings.proteinMin;
-  const copyDay = !list.length && dayEntries(addDays(d, -1)).length ? `<div class="copyday"><span>Nothing logged ${d === today() ? "today" : "this day"} yet.</span><button class="btn plain" data-copyday="1">Copy all of ${d === today() ? "yesterday" : "the day before"} (${fmt(totals(dayEntries(addDays(d, -1))).kcal)} kcal)</button></div>` : "";
+  const prevFood = foodOnly(dayEntries(addDays(d, -1)));
+  const copyDay = !foodOnly(list).length && prevFood.length ? `<div class="copyday"><span>Nothing logged ${d === today() ? "today" : "this day"} yet.</span><button class="btn plain" data-copyday="1">Copy all of ${d === today() ? "yesterday" : "the day before"}'s food (${fmt(totals(prevFood).kcal)} kcal)</button></div>` : "";
   let h = `<div class="today"><div class="left">
     <section class="card energy">
       <div class="en-top"><div class="en-eaten">${fmt(t.kcal)}<small>kcal eaten</small></div>
@@ -711,6 +781,7 @@ function todayView() {
       ${macroTile("Fat", "fat", t.f, settings.fatMax, "g", "", `${settings.fatMin}–${settings.fatMax}`)}
       ${macroTile("Carbs", "carbs", t.c, tg.carbs, "g", "the rest")}
     </div>
+    ${fluidCard(list)}
     <div class="quick"><button class="qbtn primary" data-open="search">${icon.search}Add food</button><button class="qbtn" data-open="scan">${icon.scan}Scan</button><button class="qbtn" data-open="quick">${icon.quick}Quick add</button><button class="qbtn" data-open="out">${icon.camera}Eating out</button></div>
     ${quickChips()}
   </div><div class="right">${trackPrompt()}${copyDay}`;
@@ -724,15 +795,32 @@ function todayView() {
         <div class="meta"><span>${esc(e.amount || (e.portions ? e.portions + " portion" + (e.portions === 1 ? "" : "s") : e.grams ? e.grams + " g" : ""))}${e.brand ? ", " + esc(e.brand) : ""}</span><span class="p">P ${fmt(e.p)}</span><span class="c">C ${fmt(e.c)}</span><span class="f">F ${fmt(e.f)}</span><span class="fb">Fib ${r1(e.fib || 0)}</span></div></div>
         <span class="kcal">${fmt(e.kcal)}</span><button class="x" data-del="${e.id}" aria-label="Remove ${esc(e.name)}">×</button></div>`).join("") + `</section>`;
   });
+  const dl = list.filter(isDrink);
+  if (dl.length) h += `<section class="card meal"><header><h3>Drinks</h3><span class="sum">${vol(fluids(dl).ml)}${totals(dl).kcal >= 1 ? `, ${fmt(totals(dl).kcal)} kcal` : ""}</span>
+      <span class="acts"><button class="add" data-open="drink">+ Add</button></span></header>` +
+    dl.map(e => `<div class="entry" data-drinkentry="${e.id}"><div class="main"><div class="name">${esc(e.name)}</div>
+      <div class="meta"><span>${e.amount ? esc(e.amount) + ", " : ""}${vol(e.ml)} (${ozOf(e.ml)} oz)</span>${e.t ? `<span>${esc(e.t)}</span>` : ""}${e.c ? `<span class="c">C ${fmt(e.c)}</span>` : ""}${e.p >= 1 ? `<span class="p">P ${fmt(e.p)}</span>` : ""}</div></div>
+      <span class="kcal">${fmt(e.kcal)}</span><button class="x" data-del="${e.id}" aria-label="Remove ${esc(e.name)}">×</button></div>`).join("") + `</section>`;
   h += `<details class="card"><summary>Micronutrients</summary><div class="micros">` + MICROS.map(([k, name, unit, ref, limit]) =>
       `<div class="micro${limit ? " limit" : ""}">${name}<b>${r1(t[k])} ${unit} <span style="color:var(--ink-3);font-weight:500">${limit ? "of max " : "of "}${ref}</span></b><div class="mbar"><i style="width:${Math.min(100, t[k] / ref * 100)}%"></i></div></div>`).join("") +
     `</div><p class="note" style="margin:10px 16px 14px">Only counts foods that list them: basic foods and many labels do, cooked batches and quick adds don't.</p></details>`;
   return h + `</div></div>`;
 }
+/* fluids against the day's goal, by type, with one-tap presets */
+function fluidCard(list) {
+  const fl = fluids(list), goal = settings.fluidGoal || 3000, left = goal - fl.ml;
+  const by = DRINKS.filter(([k]) => fl.by[k]).map(([k, l]) => `${l} ${vol(fl.by[k])}`).join(" · ");
+  const ps = (drinks.presets || []);
+  return `<section class="card fluids"><div class="fl-top"><span class="k">Fluids</span><span class="v">${vol(fl.ml)}<small>/ ${vol(goal)}</small></span>
+      <span class="left">${left > 0 ? vol(left) + " to go" : "✓ goal"}</span></div>
+    <div class="mbar"><i style="width:${Math.min(100, fl.ml / goal * 100)}%"></i></div>
+    ${by ? `<div class="fl-by">${esc(by)}</div>` : ""}
+    <div class="presets">${ps.map(p => `<button data-drink="${esc(p.id)}" title="${esc(drinkType(p.drink)[1])}, ${p.ml} ml (${ozOf(p.ml)} oz)">${esc(p.name)}<span>${vol(p.ml)}</span></button>`).join("")}<button class="other" data-open="drink">Other drink</button></div></section>`;
+}
 function quickChips() {
   const fr = fridge().slice(0, 4);
   const recent = []; const seen = new Set();
-  allEntries().slice().reverse().forEach(e => { const key = e.ref || e.name; if (e.kind !== "batch" && e.kind !== "quick" && !seen.has(key) && recent.length < 6) { seen.add(key); recent.push(e); } });
+  allEntries().slice().reverse().forEach(e => { const key = e.ref || e.name; if (e.kind !== "batch" && e.kind !== "quick" && !isDrink(e) && !seen.has(key) && recent.length < 6) { seen.add(key); recent.push(e); } });
   const favs = (foods.items || []).filter(f => f.fav).slice(0, 4);
   const sm = (meals.items || []).slice(-4);
   if (!fr.length && !recent.length && !favs.length && !sm.length) return "";
@@ -742,7 +830,7 @@ function quickChips() {
 }
 function historyView() {
   const days = Array.from({ length: 14 }, (_, i) => addDays(today(), i - 13));
-  const rows = days.map(d => { const t = totals(dayEntries(d)), tg = targets(d); return { d, t, tg, logged: dayEntries(d).length > 0 && !untracked(d), part: untracked(d) }; });
+  const rows = days.map(d => { const t = totals(dayEntries(d)), tg = targets(d); return { d, t, tg, fl: fluids(dayEntries(d)).ml, logged: foodOnly(dayEntries(d)).length > 0 && !untracked(d), part: untracked(d) }; });
   const top = Math.max(...rows.map(r => Math.max(r.tg.hi, r.t.kcal))) * 1.08;
   const last7 = rows.slice(-7).filter(r => r.logged), avg = k => last7.length ? last7.reduce((a, r) => a + r.t[k], 0) / last7.length : 0;
   const deficit = last7.length ? last7.reduce((a, r) => a + (r.tg.burn - r.t.kcal), 0) / last7.length : 0;
@@ -759,8 +847,9 @@ function historyView() {
       <div class="stat"><div class="k" style="color:var(--protein-t)">Protein</div><div class="v">${fmt(avg("p"))} g</div></div>
       <div class="stat"><div class="k" style="color:var(--fibre-t)">Fibre</div><div class="v">${r1(avg("fib"))} g</div></div>
       <div class="stat"><div class="k" style="color:var(--fat-t)">Fat</div><div class="v">${fmt(avg("f"))} g</div></div>
-      <div class="stat"><div class="k" style="color:var(--carbs-t)">Carbs</div><div class="v">${fmt(avg("c"))} g</div></div></div></div>
-    <p class="note">A deficit of about 500 a day is roughly 0.5 kg a week. Days you didn't log, or marked as not fully tracked (faded bars), aren't counted.</p>`;
+      <div class="stat"><div class="k" style="color:var(--carbs-t)">Carbs</div><div class="v">${fmt(avg("c"))} g</div></div>
+      <div class="stat"><div class="k" style="color:var(--water-t)">Fluids</div><div class="v">${(w => w.length ? vol(w.reduce((a, r) => a + r.fl, 0) / w.length) : "—")(rows.slice(-7).filter(r => r.fl > 0))}</div></div></div></div>
+    <p class="note">A deficit of about 500 a day is roughly 0.5 kg a week. Days you didn't log, or marked as not fully tracked (faded bars), aren't counted. Fluids average the days you logged a drink.</p>`;
   return h;
 }
 function foodsView() {
@@ -786,10 +875,13 @@ function settingsView() {
   const tg = targets(today());
   const field = (k, label, step = 1) => `<label>${label}<input type="number" step="${step}" data-set="${k}" value="${settings[k]}"></label>`;
   return `<div class="sect"><h2>Daily targets</h2></div>
-    <div class="card" style="padding:16px"><p style="margin:0 0 12px;font-size:15px">Today: eat <b>${fmt(tg.lo)}–${fmt(tg.hi)} kcal</b>, from ${esc(tg.source)}, minus a ${settings.deficitMin}–${settings.deficitMax} kcal deficit. Protein ${settings.protein} g (at least ${settings.proteinMin}), fibre ${settings.fibre} g, fat ${settings.fatMin}–${settings.fatMax} g, carbs about ${tg.carbs} g.</p>
+    <div class="card" style="padding:16px"><p style="margin:0 0 12px;font-size:15px">Today: eat <b>${fmt(tg.lo)}–${fmt(tg.hi)} kcal</b>, from ${esc(tg.source)}, minus a ${settings.deficitMin}–${settings.deficitMax} kcal deficit. Protein ${settings.protein} g (at least ${settings.proteinMin}), fibre ${settings.fibre} g, fat ${settings.fatMin}–${settings.fatMax} g, carbs about ${tg.carbs} g, fluids ${vol(settings.fluidGoal || 3000)}.</p>
       <div class="form">${field("deficitMin", "Smallest deficit (kcal)", 50)}${field("deficitMax", "Largest deficit (kcal)", 50)}${field("protein", "Protein target (g)", 5)}${field("proteinMin", "Protein minimum (g)", 5)}
-        ${field("fibre", "Fibre (g)")}${field("fatMin", "Fat from (g)")}${field("fatMax", "Fat to (g)")}</div></div>
+        ${field("fibre", "Fibre (g)")}${field("fatMin", "Fat from (g)")}${field("fatMax", "Fat to (g)")}${field("fluidGoal", "Fluids (ml)", 100)}</div></div>
     <p class="note">Protein around 2 g per kg supports building muscle in a deficit; fibre 30–38 g a day; fat at least about 0.8 g per kg for training and hormones. Carbs fill what's left.</p>
+    <div class="sect"><h2>Drinks</h2><span class="sub">one-tap sizes on Today</span><button class="act" data-open="preset">New preset</button></div>
+    <div class="card">${(drinks.presets || []).map(p => `<div class="entry" data-editpreset="${esc(p.id)}"><div class="main"><div class="name">${esc(p.name)}</div><div class="meta"><span>${esc(drinkType(p.drink)[1])}, ${p.ml} ml (${ozOf(p.ml)} oz)</span></div></div>
+      <button class="x" data-delpreset="${esc(p.id)}" aria-label="Delete ${esc(p.name)}">×</button></div>`).join("") || `<div class="empty">No presets. Add the bottles and glasses you drink from.</div>`}</div>
     <div class="sect"><h2>About you</h2><span class="sub">only used when there's no watch data</span></div>
     <div class="card" style="padding:16px"><div class="form">${field("heightCm", "Height (cm)")}${field("weightKg", "Weight (kg)", .5)}${field("age", "Age")}
       <label>Activity<select data-set="activity">${[[1.375, "Light"], [1.55, "Moderate (most days)"], [1.725, "Very active"]].map(([v, l]) => `<option value="${v}"${settings.activity == v ? " selected" : ""}>${l}</option>`).join("")}</select></label></div>
@@ -879,7 +971,7 @@ function amountPanel() {
 function renderSheet() {
   const o = document.getElementById("overlay");
   if (!sheet) { o.innerHTML = ""; return; }
-  const titles = { out: "Eating out", search: "Add food", scan: "Scan a barcode", quick: "Quick add", new: sheet.edit ? "Edit food" : "New food", label: "Add the label", entry: "Edit entry", build: sheet.build && sheet.build.id ? "Edit recipe" : "Build a recipe" };
+  const titles = { out: "Eating out", search: "Add food", scan: "Scan a barcode", quick: "Quick add", new: sheet.edit ? "Edit food" : "New food", label: "Add the label", entry: "Edit entry", drink: sheet.entryId ? "Edit drink" : "Add a drink", preset: sheet.presetId ? "Edit preset" : "New drink preset", build: sheet.build && sheet.build.id ? "Edit recipe" : "Build a recipe" };
   let body = "";
   if (sheet.pick) body = amountPanel();
   else if (sheet.mode === "search") body = `<div class="search">${icon.search}<input id="sheet-q" type="search" placeholder="Search foods" value="${esc(sheet.q)}" autocomplete="off"></div><div id="results"></div>`;
@@ -891,12 +983,39 @@ function renderSheet() {
   else if (sheet.mode === "entry") body = entryPanel();
   else if (sheet.mode === "build") body = buildPanel();
   else if (sheet.mode === "out") body = outPanel();
+  else if (sheet.mode === "drink" || sheet.mode === "preset") body = drinkPanel();
   o.innerHTML = `<div class="scrim" data-close="1"></div><aside class="sheet" role="dialog" aria-label="${esc(titles[sheet.mode])}">
     <div class="sheet-head"><div class="row1"><h2>${esc(titles[sheet.mode])}</h2><button class="close" data-close="1" aria-label="Close">×</button></div>
       ${["search", "scan", "quick", "out"].includes(sheet.mode) && !sheet.pick ? `<div class="seg">${[["search", "Search"], ["scan", "Scan"], ["quick", "Quick add"], ["out", "Eating out"]].map(([k, l]) => `<button data-mode="${k}" aria-pressed="${sheet.mode === k}">${l}</button>`).join("")}</div>` : ""}</div>
     <div class="sheet-body">${body}</div></aside>`;
   if (sheet.mode === "search" && !sheet.pick) { if (sheet.results) renderResults(); else runSearch(); }
   if (sheet.mode === "build") { drawBuildTotals(); drawBuildResults(); const q = document.getElementById("build-q"); if (q && sheet.build.q === "" && sheet.build.items.length) q.focus(); }
+}
+/* a drink: log one (any type and amount, ml or oz), edit a logged one, or
+   add or edit a preset. Logging one can save it as a preset too. */
+function drinkPanel() {
+  const e = sheet.entryId ? dayEntries(ui.day).find(x => x.id === sheet.entryId) : null;
+  const p = sheet.presetId ? (drinks.presets || []).find(x => x.id === sheet.presetId) : null;
+  if (sheet.entryId && !e) return `<p class="note">That drink is gone.</p>`;
+  const asPreset = sheet.mode === "preset", cur = e || p || { drink: "water", ml: 250 };
+  const unit = local.get("drinkunit", "ml");
+  const amt = unit === "oz" ? ozOf(cur.ml) : cur.ml;
+  return `<div class="form">
+      <label>Drink<select data-dk="drink">${DRINKS.map(([k, l, per]) => `<option value="${k}"${cur.drink === k ? " selected" : ""}>${l}${per.kcal > 2 ? ` (${per.kcal} kcal/100 ml)` : ""}</option>`).join("")}</select></label>
+      <label>Amount<span style="display:flex;gap:6px"><input type="number" min="1" step="any" data-dk="amt" value="${amt}" style="flex:1;min-width:0"><select data-dk="unit"><option value="ml"${unit === "ml" ? " selected" : ""}>ml</option><option value="oz"${unit === "oz" ? " selected" : ""}>oz</option></select></span></label>
+      ${asPreset ? `<label class="full">Name<input data-dk="name" value="${esc(p ? p.name : "")}" placeholder="e.g. Owala bottle"></label>`
+        : e ? "" : `<label class="full" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" data-dk="keep"> Save as a preset</label><label class="full">Preset name<input data-dk="name" placeholder="e.g. Owala bottle"></label>`}</div>
+    ${!asPreset && !e && (drinks.presets || []).length ? `<div class="presets">${drinks.presets.map(x => `<button data-drink="${esc(x.id)}">${esc(x.name)} · ${vol(x.ml)}</button>`).join("")}</div>` : ""}
+    <p class="note">Fluids count by volume. Pop, milk, juice and sports drinks add their calories and sugar to the day; water, diet pop, black coffee and tea add next to none.</p>
+    <button class="btn wide" data-drinksave="1">${asPreset ? "Save preset" : e ? "Save" : "Add"}</button>
+    ${e ? `<button class="btn plain wide" data-del="${e.id}" data-closeafter="1" style="margin-top:8px;color:var(--warn)">Remove</button>` : ""}`;
+}
+/* read the drink form: { drink, ml, name, keep } or null if the amount is missing */
+function drinkForm() {
+  const g = k => document.querySelector(`[data-dk="${k}"]`) || {};
+  const v = +g("amt").value, oz = g("unit").value === "oz";
+  if (!(v > 0)) return null;
+  return { drink: g("drink").value || "water", ml: Math.round(oz ? v * OZ : v), name: (g("name").value || "").trim(), keep: !!g("keep").checked };
 }
 /* edit a logged entry: amount (scales everything it carries) or meal; quick adds edit their numbers */
 function entryPanel() {
@@ -1116,7 +1235,24 @@ document.getElementById("tabs").addEventListener("click", e => { const b = e.tar
 document.getElementById("daynav").addEventListener("click", e => { const b = e.target.closest("[data-day]"); if (!b) return; const d = addDays(ui.day, +b.dataset.day); if (d > today()) return; ui.day = d; local.set("ui", ui); ensureMonths([d]); render(); });
 document.addEventListener("click", e => {
   const t = e.target;
-  const del = t.closest("[data-del]"); if (del) { e.stopPropagation(); removeEntry(ui.day, del.dataset.del); toast("Removed"); return; }
+  const del = t.closest("[data-del]"); if (del) { e.stopPropagation(); removeEntry(ui.day, del.dataset.del); if (del.dataset.closeafter) closeSheet(); toast("Removed"); return; }
+  const dr = t.closest("[data-drink]"); if (dr) { const p = (drinks.presets || []).find(x => x.id === dr.dataset.drink); if (p) { addEntry(ui.day, drinkEntry(p.drink, p.ml, p.name)); if (sheet) closeSheet(); toast(`Added ${p.name}, ${vol(p.ml)}`); } return; }
+  const de = t.closest("[data-drinkentry]"); if (de) { openSheet("drink", { entryId: de.dataset.drinkentry }); return; }
+  const ep = t.closest("[data-editpreset]"); if (ep && !t.closest("[data-delpreset]")) { openSheet("preset", { presetId: ep.dataset.editpreset }); return; }
+  const dp = t.closest("[data-delpreset]"); if (dp) { e.stopPropagation(); const p = (drinks.presets || []).find(x => x.id === dp.dataset.delpreset); if (p && confirm(`Delete the ${p.name} preset?`)) deletePreset(p.id); return; }
+  if (t.closest("[data-drinksave]") && sheet) {
+    const f = drinkForm(); if (!f) { toast("Add the amount"); return; }
+    if (sheet.mode === "preset") {
+      if (!f.name) { toast("Give it a name"); return; }
+      savePreset({ id: sheet.presetId || uid("d"), name: f.name, ml: f.ml, drink: f.drink }); closeSheet(); toast("Saved " + f.name); return;
+    }
+    const e0 = sheet.entryId && dayEntries(ui.day).find(x => x.id === sheet.entryId);
+    if (e0) { replaceEntry(ui.day, Object.assign(drinkEntry(f.drink, f.ml, e0.amount), { id: e0.id, t: e0.t })); closeSheet(); toast("Saved"); return; }
+    if (f.keep && !f.name) { toast("Name the preset"); return; }
+    if (f.keep) savePreset({ id: uid("d"), name: f.name, ml: f.ml, drink: f.drink });
+    const entry = drinkEntry(f.drink, f.ml, f.keep ? f.name : null);
+    addEntry(ui.day, entry); closeSheet(); toast(`Added ${entry.name}, ${vol(entry.ml)}`); return;
+  }
   const delf = t.closest("[data-delfood]"); if (delf) { e.stopPropagation(); if (confirm("Delete this saved food?")) deleteFood(delf.dataset.delfood); return; }
   const op = t.closest("[data-open]"); if (op) { const mode = op.dataset.open; if (mode === "build") { openBuild(null); return; } openSheet(mode === "new" ? "new" : mode, { meal: op.dataset.meal }); return; }
   if (t.closest("[data-close]")) { closeSheet(); return; }
@@ -1153,7 +1289,7 @@ document.addEventListener("click", e => {
   const lm = t.closest("[data-logmeal]"); if (lm) { const m = (meals.items || []).find(x => x.id === lm.dataset.logmeal); if (m) { const meal = sheet ? sheet.meal : (ui.day === today() ? mealNow() : "snack"); logMeal(m, meal); if (sheet) closeSheet(); toast(`Logged ${m.name}`); } return; }
   const dm = t.closest("[data-delmeal]"); if (dm) { e.stopPropagation(); if (confirm("Delete this saved meal?")) deleteMeal(dm.dataset.delmeal); return; }
   const cm = t.closest("[data-copymeal]"); if (cm) { const k = cm.dataset.copymeal; dayEntries(addDays(ui.day, -1)).filter(x => (x.meal || "snack") === k).forEach(x => addEntry(ui.day, copyEntry(x))); toast("Copied"); return; }
-  if (t.closest("[data-copyday]")) { dayEntries(addDays(ui.day, -1)).forEach(x => addEntry(ui.day, copyEntry(x))); toast("Copied the whole day"); return; }
+  if (t.closest("[data-copyday]")) { foodOnly(dayEntries(addDays(ui.day, -1))).forEach(x => addEntry(ui.day, copyEntry(x))); toast("Copied the whole day"); return; }
   const sv = t.closest("[data-savemeal]"); if (sv) { const k = sv.dataset.savemeal, es = dayEntries(ui.day).filter(x => (x.meal || "snack") === k); const name = prompt("Name this meal", MEALS.find(m => m[0] === k)[1] + ": " + es.map(x => x.name.split(",")[0]).slice(0, 2).join(" + ")); if (name && name.trim()) { saveMeal(name.trim(), es); toast("Saved"); } return; }
   const en = t.closest("[data-entry]"); if (en && !t.closest("[data-del]")) { openSheet("entry", { entryId: en.dataset.entry }); return; }
   if (t.closest("[data-saveentry]")) { const e0 = dayEntries(ui.day).find(x => x.id === sheet.entryId); if (e0) replaceEntry(ui.day, entryScaled(e0, sheet.draft)); closeSheet(); toast("Saved"); return; }
@@ -1230,6 +1366,7 @@ document.addEventListener("change", e => {
   if (t.matches("[data-photo]") && t.files && t.files[0] && sheet && sheet.out) { estimatePhoto(t.files[0]); t.value = ""; return; }
   if (t.matches("[data-labelphoto]") && t.files && t.files[0] && sheet) { readLabelPhoto(t.files[0]); t.value = ""; return; }
   if (t.dataset.out === "meal" && sheet) { sheet.meal = t.value; if (sheet.out && sheet.out.photo) renderSheet(); return; }
+  if (t.dataset.dk === "unit") { const a = document.querySelector('[data-dk="amt"]'), v = +a.value; if (v > 0) a.value = t.value === "oz" ? ozOf(v) : Math.round(v * OZ); local.set("drinkunit", t.value); return; }
   const s = t.closest("[data-set]");
   if (s) { const v = +s.value; if (!isNaN(v) && v > 0 || s.dataset.set.startsWith("deficit")) { settings[s.dataset.set] = isNaN(v) ? settings[s.dataset.set] : v; saveSettings(); render(); } }
 });
@@ -1255,11 +1392,12 @@ if ("serviceWorker" in navigator && location.protocol === "https:") navigator.se
   setSync("Syncing…");
   try {
     const months = [...new Set([0, -16].map(n => monthOf(addDays(today(), n))).concat(monthOf(ui.day)))];
-    const got = await Cloud.readMany(["food/foods", "food/meals", "food/settings", "cook/batches", "cook/plan", "cook/recipes", "cook/pantry", "food/days", "relay/health", "config/habits"].concat(months.map(m => "food/log/" + m)));
+    const got = await Cloud.readMany(["food/foods", "food/meals", "food/settings", "food/drinks", "cook/batches", "cook/plan", "cook/recipes", "cook/pantry", "food/days", "relay/health", "config/habits"].concat(months.map(m => "food/log/" + m)));
     if (got["cook/plan"]) { cookPlan = got["cook/plan"]; local.set("cookplan", cookPlan); }
     loadCookbook(got["cook/recipes"]).then(render);
     if (got["food/foods"]) foods = got["food/foods"];
     if (got["food/meals"]) { meals = got["food/meals"]; local.set("meals", meals); }
+    if (got["food/drinks"]) { drinks = got["food/drinks"]; local.set("drinks", drinks); }
     if (got["food/settings"]) settings = Object.assign({}, DEFAULTS, got["food/settings"]);
     if (got["cook/batches"]) { batches = got["cook/batches"]; local.set("batches", batches); }
     if (got["cook/pantry"]) { pantry = got["cook/pantry"]; local.set("pantry", pantry); }
@@ -1278,6 +1416,7 @@ if ("serviceWorker" in navigator && location.protocol === "https:") navigator.se
     if (path.startsWith("food/log/")) { logs[path.slice(9)] = Object.assign(data, { __loaded: true }); persist(); render(); }
     else if (path === "food/foods") { foods = data; persist(); render(); }
     else if (path === "food/meals") { meals = data; local.set("meals", meals); render(); }
+    else if (path === "food/drinks") { drinks = data; local.set("drinks", drinks); render(); }
     else if (path === "cook/batches") { batches = data; local.set("batches", batches); render(); }
     else if (path === "cook/pantry") { pantry = data; local.set("pantry", pantry); }
     else if (path === "food/days") { dayMarks = data; local.set("daymarks", dayMarks); render(); }
