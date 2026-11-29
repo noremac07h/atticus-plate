@@ -11,3 +11,8 @@ pop, milk and juice count their calories; water counts only toward the fluid
 goal (`fluidGoal` in `food/settings`). One-tap presets live in `food/drinks`.
 Atticus logs drinks and edits presets (`drink_log`, `drink_presets`); its copy
 of the drink table is in `ToolExecutor+Plate.swift`.
+
+Cooked batches from the Cookbook show under "In the fridge". One with no
+nutrition yet (cooked from the pantry, food the Cookbook didn't know) asks
+once through the normal search; that entry counts the batch down and its
+values are saved on the batch. `?batch=<id>` opens a batch to log.

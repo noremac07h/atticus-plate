@@ -1014,7 +1014,31 @@ function findFood(id) {
   if (sheet && Array.isArray(sheet.off)) return sheet.off.find(f => f.id === id);
   return null;
 }
+/* Food cooked from the pantry with no nutrition yet (the Cookbook didn't know
+   it): the first portion asks what it is, from the normal search. That entry
+   counts down the batch, and its values are saved on the batch, so every
+   portion after is one tap here, in the Cookbook and through Atticus. */
+function logBatchFirst(b) {
+  openSheet("search", { q: b.name + (/cooked|boiled|grilled|roast/i.test(b.name) ? "" : " cooked"), linkBatch: b.id });
+}
+function linkToBatch(entry) {
+  const b = (batches.items || []).find(x => x.id === sheet.linkBatch); if (!b) return entry;
+  Object.assign(entry, { batch: b.id, portions: 1 });
+  if (!b.per) {
+    const per = {}; KEYS.forEach(k => per[k] = k === "kcal" ? Math.round(entry[k] || 0) : r1(entry[k] || 0));
+    b.per = per; if (entry.grams) b.g = entry.grams; local.set("batches", batches);
+    changeDoc("cook/batches", doc => { (doc.items || []).forEach(x => { if (x.id === b.id && !x.per) { x.per = per; if (entry.grams) x.g = entry.grams; } }); return doc; });
+  }
+  return entry;
+}
+function openBatch(id) {
+  const b = (batches.items || []).find(x => x.id === id);
+  if (!b) { toast("That cooked food isn't in the fridge any more"); return; }
+  if (!b.per) { logBatchFirst(b); return; }
+  openSheet("search"); pickFood(Object.assign({ src: "batch" }, b));
+}
 function pickFood(food) {
+  if (food.src === "batch" && !food.per) { const b = (batches.items || []).find(x => x.id === food.id); if (b) { sheet.linkBatch = b.id; sheet.q = b.name + " cooked"; sheet.pick = null; renderSheet(); runSearch(); return; } }
   sheet.pick = food;
   if (food.src === "batch" || food.src === "recipe") sheet.amt = { portions: 1 };
   else { const def = food.serving ? food.serving : food.portions && food.portions[0] ? { label: food.portions[0][0], g: food.portions[0][1] } : { label: "", g: 100 };
@@ -1041,7 +1065,7 @@ function renderSheet() {
   const titles = { out: "Eating out", search: "Add food", scan: "Scan a barcode", quick: "Quick add", new: sheet.edit ? "Edit food" : "New food", label: "Add the label", entry: "Edit entry", drink: sheet.entryId ? "Edit drink" : "Add a drink", preset: sheet.presetId ? "Edit preset" : "New drink preset", build: sheet.build && sheet.build.id ? "Edit recipe" : "Build a recipe" };
   let body = "";
   if (sheet.pick) body = amountPanel();
-  else if (sheet.mode === "search") body = `<div class="search">${icon.search}<input id="sheet-q" type="search" placeholder="Search foods" value="${esc(sheet.q)}" autocomplete="off"></div><div id="results"></div>`;
+  else if (sheet.mode === "search") body = (sheet.linkBatch ? (b => b ? `<p class="note batch-ask">A portion of <b>${esc(b.name)}</b> (cooked ${esc(dayLabel(b.cooked).toLowerCase())}): pick what it is and how much. It counts down the fridge, and next time it's one tap.</p>` : "")((batches.items || []).find(x => x.id === sheet.linkBatch)) : "") + `<div class="search">${icon.search}<input id="sheet-q" type="search" placeholder="Search foods" value="${esc(sheet.q)}" autocomplete="off"></div><div id="results"></div>`;
   else if (sheet.mode === "scan") body = `<div class="video"><video id="cam" playsinline muted></video><div class="aim"></div></div><p class="note" id="scan-msg">Hold the barcode inside the box.</p>
       <div class="amt-row"><input type="text" inputmode="numeric" placeholder="or type the barcode" id="code-in" style="flex:1;border:1px solid var(--line);border-radius:10px;padding:9px 10px;background:var(--raised)"><button class="btn" data-code="1">Look up</button></div>`;
   else if (sheet.mode === "quick") body = `<div class="form"><label class="full">What<input data-q="name" placeholder="e.g. Coffee with milk"></label><label>kcal<input type="number" data-q="kcal"></label><label>Protein (g)<input type="number" data-q="p"></label><label>Carbs (g)<input type="number" data-q="c"></label><label>Fat (g)<input type="number" data-q="f"></label><label>Fibre (g)<input type="number" data-q="fib"></label>
@@ -1331,6 +1355,7 @@ document.addEventListener("click", e => {
   if (t.closest("[data-back]")) { sheet.pick = null; renderSheet(); return; }
   if (t.closest("[data-log]")) {
     const f = sheet.pick, entry = makeEntry(f, sheet.amt, sheet.meal);
+    if (sheet.linkBatch && f.src !== "batch" && f.src !== "recipe") linkToBatch(entry);
     if (f.src === "off" && sheet.amt.keep !== false && !(foods.items || []).some(x => x.barcode === f.barcode)) saveFood(Object.assign({}, f, { id: uid("f"), src: "mine", ref: undefined }));
     addEntry(ui.day, entry); closeSheet(); toast(`Added ${entry.name.length > 30 ? entry.name.slice(0, 28) + "…" : entry.name}`); return;
   }
@@ -1380,7 +1405,7 @@ document.addEventListener("click", e => {
   const ri = t.closest("[data-rmingr]"); if (ri && sheet && sheet.build) { sheet.build.items.splice(+ri.dataset.rmingr, 1); renderSheet(); return; }
   if (t.closest("[data-savebuild]") && sheet && sheet.build) { const f = builtFood(sheet.build); if (!f) { toast("Give it a name and at least one ingredient"); return; } saveFood(f); toast("Saved " + f.name); closeSheet(); render(); return; }
   // one-tap chips on Today
-  const ch = t.closest("[data-batch]"); if (ch) { const b = (batches.items || []).find(x => x.id === ch.dataset.batch); if (b) { addEntry(ui.day, makeEntry(Object.assign({ src: "batch" }, b), { portions: 1 }, ui.day === today() ? mealNow() : "snack")); toast(`Logged a portion of ${b.name}`); } return; }
+  const ch = t.closest("[data-batch]"); if (ch) { const b = (batches.items || []).find(x => x.id === ch.dataset.batch); if (b && !b.per) { logBatchFirst(b); return; } if (b) { addEntry(ui.day, makeEntry(Object.assign({ src: "batch" }, b), { portions: 1 }, ui.day === today() ? mealNow() : "snack")); toast(`Logged a portion of ${b.name}`); } return; }
   const cf = t.closest("[data-food]"); if (cf) { const f = (foods.items || []).find(x => x.id === cf.dataset.food); if (f) { const def = f.serving || { g: 100, label: "" }; addEntry(ui.day, makeEntry(f, { grams: def.g, label: def.label }, ui.day === today() ? mealNow() : "snack")); toast(`Logged ${f.name}`); } return; }
   const ag = t.closest("[data-again]"); if (ag) { const e0 = allEntries().find(x => x.id === ag.dataset.again); if (e0) { const copy = Object.assign({}, e0, { id: uid("e"), meal: ui.day === today() ? mealNow() : "snack", t: (d => String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"))(new Date()) }); addEntry(ui.day, copy); toast(`Logged ${e0.name} again`); } return; }
 });
@@ -1467,6 +1492,7 @@ if ("serviceWorker" in navigator && location.protocol === "https:") navigator.se
     if (got["food/drinks"]) { drinks = got["food/drinks"]; local.set("drinks", drinks); }
     if (got["food/settings"]) settings = Object.assign({}, DEFAULTS, got["food/settings"]);
     if (got["cook/batches"]) { batches = got["cook/batches"]; local.set("batches", batches); }
+    if (qp.get("batch")) setTimeout(() => openBatch(qp.get("batch")), 0);   // "Log in Plate" from the Cookbook's fridge
     if (got["cook/pantry"]) { pantry = got["cook/pantry"]; local.set("pantry", pantry); }
     if (got["food/days"]) { dayMarks = got["food/days"]; local.set("daymarks", dayMarks); }
     if (got["relay/health"]) { health = got["relay/health"]; local.set("health", health); }
