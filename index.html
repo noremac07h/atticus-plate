@@ -33,7 +33,7 @@
     --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
   }
   @media (prefers-color-scheme: dark) {
-    :root {
+    :root:not([data-theme="light"]) {
       --bg: #121315; --surface: #1C1D20; --raised: #232428; --ink: #ECEDEF; --ink-2: #A9ACB2; --ink-3: #74777E;
       --line: #313236; --line-2: #26272A; --fill: #2B2C30;
       --head: #1B222C; --head-ink: #E9ECEF;
@@ -41,8 +41,20 @@
       --protein-t: #93B1EE; --carbs-t: #EDC27A; --fat-t: #EDA0B1; --fibre-t: #7DD0CA;
       --water: #5BB0E6; --water-t: #8CC8EE;
       --zone: #262C38; --zone-line: #7A89A8; --warn: #F0896A;
+      color-scheme: dark;
     }
   }
+  :root[data-theme="dark"] {
+    --bg: #121315; --surface: #1C1D20; --raised: #232428; --ink: #ECEDEF; --ink-2: #A9ACB2; --ink-3: #74777E;
+    --line: #313236; --line-2: #26272A; --fill: #2B2C30;
+    --head: #1B222C; --head-ink: #E9ECEF;
+    --protein: #6A93E6; --carbs: #E2A94A; --fat: #DE7A90; --fibre: #4CB8B1;
+    --protein-t: #93B1EE; --carbs-t: #EDC27A; --fat-t: #EDA0B1; --fibre-t: #7DD0CA;
+    --water: #5BB0E6; --water-t: #8CC8EE;
+    --zone: #262C38; --zone-line: #7A89A8; --warn: #F0896A;
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] { color-scheme: light; }
   * { box-sizing: border-box; }
   html { -webkit-text-size-adjust: 100%; }
   body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
@@ -245,6 +257,22 @@
   .toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 70; background: var(--ink); color: var(--surface); padding: 10px 16px; border-radius: 12px; font-size: 14px; font-weight: 600; }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
+<script id="appearance-early">/* Light or dark: follows the system unless one is picked with the sun/moon button. The choice
+   is kept in localStorage ("atticus-theme"), which all the Atticus web apps share, so it applies to every one. */
+try { var t = localStorage.getItem("atticus-theme"); if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t); } catch (e) {}</script>
+<style>.theme-btn { border: 0; background: color-mix(in srgb, var(--head-ink) 12%, transparent); color: var(--head-ink); border-radius: 9px; width: 32px; height: 32px; display: grid; place-items: center; flex: none; } .theme-btn:hover { background: color-mix(in srgb, var(--head-ink) 20%, transparent); }</style>
+<style>
+  /* The two marks on the energy bar are often close: label each on its own side so they never collide. */
+  .ticks span:first-child { transform: translateX(calc(-100% + 2px)); text-align: right; padding-right: 6px; }
+  .ticks span:last-child { transform: translateX(-2px); text-align: left; padding-left: 6px; }
+  .tabs .sync { white-space: nowrap; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+  @media (max-width: 520px) {
+    .tabs { gap: 18px; }
+    .daynav .label { min-width: 84px; }
+    .quick { display: grid; grid-template-columns: 1fr 1fr; }
+    .qbtn { justify-content: center; }
+  }
+</style>
 </head>
 <body>
 <header class="top"><div class="bar">
@@ -254,6 +282,7 @@
     <div class="daynav" id="daynav">
       <button data-day="-1" aria-label="Previous day">‹</button><span class="label" id="daylabel">Today</span><button data-day="1" aria-label="Next day">›</button>
     </div>
+    <button type="button" class="theme-btn" data-theme-toggle aria-label="Change appearance"></button>
   </div>
   <nav class="tabs" id="tabs">
     <button data-view="today" aria-pressed="true">Today</button>
@@ -810,7 +839,7 @@ function todayView() {
       <div class="en-top"><div class="en-eaten">${fmt(t.kcal)}<small>kcal eaten</small></div>
         <div class="en-left"><b>${leftText}</b><span>aim ${fmt(tg.lo)}–${fmt(tg.hi)} kcal</span></div></div>
       <div class="track"><div class="zone" style="left:${pct(tg.lo)}%;width:${pct(tg.hi) - pct(tg.lo)}%"></div><div class="eat${t.kcal > tg.hi ? " over" : ""}" style="width:calc(${pct(t.kcal)}% - 6px)"></div></div>
-      <div class="ticks"><span style="left:${pct(tg.lo)}%"><b>${fmt(tg.lo)}</b>${settings.deficitMax} deficit</span><span style="left:${pct(tg.hi)}%"><b>${fmt(tg.hi)}</b>${tg.live ? "projected burn" : "you burn"}</span></div>
+      <div class="ticks"><span style="left:${pct(tg.lo)}%"><b>${fmt(tg.lo)}</b>${settings.deficitMax} deficit</span><span style="left:min(${pct(tg.hi)}%, calc(100% - 96px))"><b>${fmt(tg.hi)}</b>${tg.live ? "projected burn" : "you burn"}</span></div>
       <div class="en-src">Burn from ${esc(tg.source)}${tg.soFar ? `; ${fmt(tg.soFar)} burned so far today` : ""}.</div>
     </section>
     <div class="macros">
@@ -1462,6 +1491,42 @@ if ("serviceWorker" in navigator && location.protocol === "https:") navigator.se
     else if (path === "relay/health") { health = data; local.set("health", health); render(); }
     else if (path === "food/settings") { settings = Object.assign({}, DEFAULTS, data); persist(); render(); }
   });
+})();
+</script>
+<script id="appearance">
+(function () { // The appearance button: Auto (match the system), then Light, then Dark.
+  var KEY = "atticus-theme", root = document.documentElement, ORDER = ["auto", "light", "dark"];
+  var svg = function (p) { return '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + p + "</svg>"; };
+  var ICON = {
+    auto: svg('<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17a8.5 8.5 0 0 0 0-17z" fill="currentColor" stroke="none"/>'),
+    light: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/>'),
+    dark: svg('<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>')
+  };
+  var NAME = { auto: "Match the system", light: "Light", dark: "Dark" };
+  var get = function () { try { var t = localStorage.getItem(KEY); return t === "light" || t === "dark" ? t : "auto"; } catch (e) { return "auto"; } };
+  function apply(t) {
+    if (t === "auto") root.removeAttribute("data-theme"); else root.setAttribute("data-theme", t);
+    // The browser bar colour: with a choice made, use that theme's colour instead of the system's.
+    var forced = document.getElementById("tc-forced"); if (forced) forced.remove();
+    if (t !== "auto") {
+      var src = document.querySelector('meta[name="theme-color"][media*="' + t + '"]');
+      if (src) { var m = document.createElement("meta"); m.name = "theme-color"; m.id = "tc-forced"; m.content = src.content; document.head.prepend(m); }
+    }
+    document.querySelectorAll("[data-theme-toggle]").forEach(function (b) {
+      b.innerHTML = ICON[t];
+      var next = ORDER[(ORDER.indexOf(t) + 1) % 3];
+      b.title = "Appearance: " + NAME[t] + ". Click for " + NAME[next].toLowerCase() + ".";
+      b.setAttribute("aria-label", "Appearance: " + NAME[t] + ". Change appearance");
+    });
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-theme-toggle]"); if (!b) return;
+    var t = ORDER[(ORDER.indexOf(get()) + 1) % 3];
+    try { localStorage.setItem(KEY, t); } catch (err) {}
+    apply(t);
+  });
+  window.addEventListener("storage", function (e) { if (e.key === KEY) apply(get()); });
+  apply(get());
 })();
 </script>
 </body>
