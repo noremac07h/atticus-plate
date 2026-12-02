@@ -264,6 +264,12 @@ try { var t = localStorage.getItem("atticus-theme"); if (t === "light" || t === 
 <style>
   /* The two marks on the energy bar are often close: label each on its own side so they never collide. */
   .ticks span:first-child { transform: translateX(calc(-100% + 2px)); text-align: right; padding-right: 6px; }
+  @media (max-width: 560px) {   /* side by side, so they never overlap */
+    .ticks { display: flex; justify-content: flex-end; gap: 18px; height: auto; margin-top: 4px; }
+    .ticks span, .ticks span:first-child, .ticks span:last-child { position: static; transform: none !important; text-align: right; padding: 0; }
+  }
+  .left > .copyday { margin-bottom: 12px; border-style: solid; }
+  .left > .copyday .btn { min-height: 44px; min-width: 60px; }
   .ticks span:last-child { transform: translateX(-2px); text-align: left; padding-left: 6px; }
   .tabs .sync { white-space: nowrap; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; }
   @media (max-width: 520px) {
@@ -855,7 +861,7 @@ function todayView() {
   const p = t.p, pmin = settings.proteinMin;
   const prevFood = foodOnly(dayEntries(addDays(d, -1)));
   const copyDay = !foodOnly(list).length && prevFood.length ? `<div class="copyday"><span>Nothing logged ${d === today() ? "today" : "this day"} yet.</span><button class="btn plain" data-copyday="1">Copy all of ${d === today() ? "yesterday" : "the day before"}'s food (${fmt(totals(prevFood).kcal)} kcal)</button></div>` : "";
-  let h = `<div class="today"><div class="left">
+  let h = `<div class="today"><div class="left">${usualCard()}
     <section class="card energy">
       <div class="en-top"><div class="en-eaten">${fmt(t.kcal)}<small>kcal eaten</small></div>
         <div class="en-left"><b>${leftText}</b><span>aim ${fmt(tg.lo)}–${fmt(tg.hi)} kcal</span></div></div>
@@ -871,7 +877,7 @@ function todayView() {
     </div>
     ${fluidCard(list)}
     <div class="quick"><button class="qbtn primary" data-open="search">${icon.search}Add food</button><button class="qbtn" data-open="scan">${icon.scan}Scan</button><button class="qbtn" data-open="quick">${icon.quick}Quick add</button><button class="qbtn" data-open="out">${icon.camera}Eating out</button></div>
-    ${usualCard()}${quickChips()}
+    ${quickChips()}
   </div><div class="right">${trackPrompt()}${copyDay}`;
   MEALS.forEach(([k, label]) => {
     const es = list.filter(e => (e.meal || "snack") === k), mt = totals(es);
