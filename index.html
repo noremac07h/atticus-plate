@@ -470,7 +470,11 @@ const dayEntries = d => ((logs[monthOf(d)] || {}).days || {})[d] || [];
 const allEntries = () => Object.values(logs).flatMap(m => Object.values(m.days || {}).flat());
 const totals = list => { const t = { kcal: 0, p: 0, c: 0, f: 0, fib: 0 }; MICROS.forEach(m => t[m[0]] = 0); list.forEach(e => { KEYS.forEach(k => t[k] += e[k] || 0); MICROS.forEach(m => t[m[0]] += (e.m && e.m[m[0]]) || 0); }); return t; };
 const leftIn = b => Math.max(0, b.portions - allEntries().filter(e => e.batch === b.id).reduce((a, e) => a + (e.portions || 1), 0));
-const fridge = () => (batches.items || []).filter(b => !b.gone && leftIn(b) > 0).sort((a, b) => a.cooked > b.cooked ? -1 : 1);
+const placeOf = b => b.place === "freezer" ? "freezer" : "fridge";   // same rule as the Cookbook
+const cooked = () => (batches.items || []).filter(b => !b.gone && leftIn(b) > 0).sort((a, b) => a.cooked > b.cooked ? -1 : 1);
+
+const fridge = () => cooked().filter(b => placeOf(b) === "fridge");
+const batchKcal = b => b.per ? `${fmt(b.per.kcal)} / portion` : "needs nutrition";
 
 /* ---------- energy and targets ---------- */
 function bmrFallback() { return (10 * settings.weightKg + 6.25 * settings.heightCm - 5 * settings.age + 5) * settings.activity; }
@@ -506,12 +510,29 @@ function targets(d) {
 
 /* ---------- saving ---------- */
 function persist() { local.set("logs", logs); local.set("foods", foods); local.set("settings", settings); }
+/* A save that fails waits here and is tried again (in order) when there's a
+   connection, for as long as the page is open. */
+const waiting = [];
 async function changeDoc(path, fn, after) {
   if (!Cloud.online) return;
+  if (waiting.some(w => w.path === path)) { waiting.push({ path, fn, after }); return; }
   saving++; setSync("Saving…");
-  try { const d = await Cloud.change(path, fn); if (after) after(d); } catch (e) { setSync("Not saved: offline"); }
-  finally { if (--saving === 0) { setSync(""); render(); } }
+  let failed = false;
+  try { const d = await Cloud.change(path, fn); if (after) after(d); } catch (e) { failed = true; waiting.push({ path, fn, after }); }
+  finally { if (--saving === 0) { setSync(failed ? "Offline: will save when you're back online" : ""); render(); } }
 }
+let retrying = false;
+async function retryWaiting() {
+  if (retrying || !waiting.length || !Cloud.online) return;
+  retrying = true;
+  try {
+    while (waiting.length) { const w = waiting[0]; const d = await Cloud.change(w.path, w.fn); waiting.shift(); if (w.after && !waiting.some(x => x.path === w.path)) w.after(d); }
+    setSync(""); render();
+  } catch (e) {} finally { retrying = false; }
+}
+window.addEventListener("online", retryWaiting);
+setInterval(retryWaiting, 20000);
+window.addEventListener("beforeunload", e => { if (waiting.length) e.preventDefault(); });
 /* Log changes go through a queue kept on this device: they show at once,
    work with no signal, and sync (in order, each one safe to repeat) when
    there's a connection. Ops: add / remove / replace an entry on a day. */
@@ -764,7 +785,7 @@ function recipePortion(r) {
   KEYS.forEach(k => { const v = ((r.per[k] || 0) + (veg[k] || 0)) * r.servings * scale / portions; per[k] = k === "kcal" ? Math.round(v) : r1(v); });
   return { per, scale, portions };
 }
-const latestBatchFor = id => (batches.items || []).filter(b => b.recipe === id && !b.gone).sort((a, b) => a.cooked < b.cooked ? 1 : -1)[0];
+const latestBatchFor = id => (batches.items || []).filter(b => b.recipe === id && !b.gone && placeOf(b) === "fridge" && leftIn(b) > 0).sort((a, b) => a.cooked < b.cooked ? 1 : -1)[0];
 /* the recipes you're actually eating: in the fridge, this week, cooked lately, favourites */
 function myRecipes() {
   const recent = new Set((batches.items || []).slice(-20).map(b => b.recipe));
@@ -774,7 +795,7 @@ function myRecipes() {
 }
 function recipeFood(r) {
   const b = latestBatchFor(r.id);
-  if (b && leftIn(b) > 0) return Object.assign({ src: "batch" }, b);   // from the batch in the fridge: counts it down
+  if (b && b.per && leftIn(b) > 0) return Object.assign({ src: "batch" }, b);   // from the batch in the fridge: counts it down
   const p = recipePortion(r);
   return { src: "recipe", id: "recipe-" + r.id, recipe: r.id, name: r.name, per: p.per, note: p.scale !== 1 || (cookPlan.portions || {})[r.id] ? `as you make it: ×${p.scale}, ${p.portions} portion${p.portions === 1 ? "" : "s"}` : `${p.portions} portion${p.portions === 1 ? "" : "s"} a batch` };
 }
@@ -850,7 +871,7 @@ function todayView() {
     </div>
     ${fluidCard(list)}
     <div class="quick"><button class="qbtn primary" data-open="search">${icon.search}Add food</button><button class="qbtn" data-open="scan">${icon.scan}Scan</button><button class="qbtn" data-open="quick">${icon.quick}Quick add</button><button class="qbtn" data-open="out">${icon.camera}Eating out</button></div>
-    ${quickChips()}
+    ${usualCard()}${quickChips()}
   </div><div class="right">${trackPrompt()}${copyDay}`;
   MEALS.forEach(([k, label]) => {
     const es = list.filter(e => (e.meal || "snack") === k), mt = totals(es);
@@ -883,6 +904,37 @@ function fluidCard(list) {
     <div class="mbar"><i style="width:${Math.min(100, fl.ml / goal * 100)}%"></i></div>
     ${by ? `<div class="fl-by">${esc(by)}</div>` : ""}
     <div class="presets">${ps.map(p => `<button data-drink="${esc(p.id)}" title="${esc(drinkType(p.drink)[1])}, ${p.ml} ml (${ozOf(p.ml)} oz)">${esc(p.name)}<span>${vol(p.ml)}</span></button>`).join("")}<button class="other" data-open="drink">Other drink</button></div></section>`;
+}
+/* The meal you usually have now, offered for one tap; never logged by
+   itself. A food counts once a day; weekdays and weekends are kept apart;
+   3 days out of the last 21 makes a habit. Atticus uses the same rule
+   (FoodDay.swift, usualMeal). */
+function usualMeal(meal, day) {
+  if (dayEntries(day).some(e => e.meal === meal && !isDrink(e))) return null;
+  const wkend = d => [0, 6].includes(new Date(d + "T12:00:00").getDay()), seen = {};
+  for (let i = 1; i <= 21; i++) {
+    const d = addDays(day, -i); if (wkend(d) !== wkend(day)) continue;
+    const once = new Set();
+    dayEntries(d).filter(e => e.meal === meal && !isDrink(e) && e.kind !== "quick" && !e.est).forEach(e => {
+      const k = e.recipe ? "r:" + e.recipe : e.ref || e.name.toLowerCase(); if (once.has(k)) return; once.add(k);
+      const u = seen[k] || (seen[k] = { n: 0, last: e, day: d, with: {} }); u.n++;
+    });
+  }
+  const top = Object.values(seen).filter(u => u.n >= 3).sort((a, b) => b.n - a.n || (a.day < b.day ? 1 : -1));
+  if (!top.length) return null;
+  const main = top[0], entries = [main.last].concat(top.slice(1).filter(u => u.n >= main.n * .7 && dayEntries(main.day).some(e => e.id === u.last.id)).map(u => u.last)).slice(0, 4);
+  // cooked food you have comes first: the portion is taken from it
+  return { meal, entries: entries.map(e => { if (!e.recipe && !e.batch) return e;
+    const b = fridge().find(x => x.per && (e.recipe ? x.recipe === e.recipe : x.id === e.batch)); if (!b) { const c = Object.assign({}, e, { kind: e.recipe ? "recipe" : "food" }); delete c.batch; return c; }
+    return Object.assign({}, e, { kind: "batch", batch: b.id, recipe: b.recipe, name: b.name, portions: e.portions || 1 }, Object.fromEntries(KEYS.map(k => [k, r1((b.per[k] || 0) * (e.portions || 1))]))); }) };
+}
+function usualCard() {
+  if (ui.day !== today()) return "";
+  const meal = mealNow(), skip = local.get("skipusual", {});
+  if (skip[meal] === today() || meal === "snack") return "";
+  const u = usualMeal(meal, today()); if (!u) return "";
+  return `<div class="copyday"><span>${MEALS.find(m => m[0] === meal)[1]}: ${esc(u.entries.map(e => e.name).join(" + "))}, as usual? (${fmt(totals(u.entries).kcal)} kcal)</span>
+    <button class="btn" data-usual="yes">Yes</button><button class="btn plain" data-usual="change">Change</button><button class="btn plain" data-usual="no">No</button></div>`;
 }
 function quickChips() {
   const fr = fridge().slice(0, 4);
@@ -971,7 +1023,7 @@ function runSearch() {
   if (!sheet) return;
   const q = sheet.q.trim().toLowerCase();
   const mine = (foods.items || []).filter(f => !q || (f.name + " " + (f.brand || "")).toLowerCase().includes(q)).slice(0, 8);
-  const fr = fridge().filter(b => !q || b.name.toLowerCase().includes(q));
+  const fr = (q ? cooked() : fridge()).filter(b => !q || b.name.toLowerCase().includes(q));
   const words = q.split(/\s+/).filter(Boolean);
   const eating = myRecipes().map(r => r.id);
   const recipes = (q ? cookRecipes.filter(r => words.every(w => r.name.toLowerCase().includes(w))) : myRecipes())
@@ -985,7 +1037,7 @@ function runSearch() {
 }
 function resRow(f, kind) {
   if (kind === "recipe") { const rf = recipeFood(f); return `<button class="res" data-pick-recipe="${esc(f.id)}"><div class="main"><div class="name">${esc(f.name)}</div><div class="meta">${esc(rf.note || "")}</div></div><span class="kcal">${fmt(rf.per.kcal)} / portion</span><span class="tag">Recipe</span><span class="go">Add</span></button>`; }
-  if (kind === "batch") return `<button class="res" data-pick-batch="${f.id}"><div class="main"><div class="name">${esc(f.name)}</div><div class="meta">cooked ${esc(dayLabel(f.cooked))}, ${leftIn(f)} of ${f.portions} left</div></div><span class="kcal">${fmt(f.per.kcal)} / portion</span><span class="tag">In the fridge</span><span class="go">Add</span></button>`;
+  if (kind === "batch") return `<button class="res" data-pick-batch="${f.id}"><div class="main"><div class="name">${esc(f.name)}</div><div class="meta">cooked ${esc(dayLabel(f.cooked))}, ${leftIn(f)} of ${f.portions} left${placeOf(f) === "freezer" ? " in the freezer" : ""}</div></div><span class="kcal">${batchKcal(f)}</span><span class="tag">In the fridge</span><span class="go">Add</span></button>`;
   const per = f.per100 || {};
   return `<button class="res" data-pick="${esc(f.id)}"><div class="main"><div class="name">${esc(f.name)}</div><div class="meta">${f.brand ? esc(f.brand) + ", " : ""}per 100 g: P ${r1(per.p || 0)}, C ${r1(per.c || 0)}, F ${r1(per.f || 0)}, fibre ${r1(per.fib || 0)}</div></div><span class="kcal">${fmt(per.kcal || 0)}<small> /100 g</small></span>${kind === "mine" ? '<span class="tag">Mine</span>' : kind === "off" ? '<span class="tag">Brand</span>' : kind === "kitchen" ? '<span class="tag">Kitchen</span>' : ""}<span class="go">Add</span></button>`;
 }
@@ -1378,6 +1430,12 @@ document.addEventListener("click", e => {
     if (sheet.edit) { closeSheet(); render(); toast("Saved"); } else { sheet.mode = "search"; sheet.edit = null; pickFood(food); }
     return;
   }
+  const us = t.closest("[data-usual]"); if (us) {
+    const meal = mealNow(), how = us.dataset.usual, u = usualMeal(meal, today());
+    if (how === "change") { openSheet("search", { meal }); return; }
+    if (how === "yes" && u) { u.entries.forEach(e => addEntry(today(), copyEntry(e, meal))); toast("Logged"); }
+    else { const skip = local.get("skipusual", {}); skip[meal] = today(); local.set("skipusual", skip); render(); }
+    return; }
   const lm = t.closest("[data-logmeal]"); if (lm) { const m = (meals.items || []).find(x => x.id === lm.dataset.logmeal); if (m) { const meal = sheet ? sheet.meal : (ui.day === today() ? mealNow() : "snack"); logMeal(m, meal); if (sheet) closeSheet(); toast(`Logged ${m.name}`); } return; }
   const dm = t.closest("[data-delmeal]"); if (dm) { e.stopPropagation(); if (confirm("Delete this saved meal?")) deleteMeal(dm.dataset.delmeal); return; }
   const cm = t.closest("[data-copymeal]"); if (cm) { const k = cm.dataset.copymeal; dayEntries(addDays(ui.day, -1)).filter(x => (x.meal || "snack") === k).forEach(x => addEntry(ui.day, copyEntry(x))); toast("Copied"); return; }
@@ -1505,7 +1563,7 @@ if ("serviceWorker" in navigator && location.protocol === "https:") navigator.se
   } catch (e) { setSync("Couldn't sync"); }
   render();
   Cloud.watch((path, data) => {
-    if (saving || !data || (queue.length && path.startsWith("food/log/"))) return;
+    if (saving || !data || waiting.some(w => w.path === path) || (queue.length && path.startsWith("food/log/"))) return;
     if (path.startsWith("food/log/")) { logs[path.slice(9)] = Object.assign(data, { __loaded: true }); persist(); render(); }
     else if (path === "food/foods") { foods = data; persist(); render(); }
     else if (path === "food/meals") { meals = data; local.set("meals", meals); render(); }

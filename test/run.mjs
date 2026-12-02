@@ -83,5 +83,21 @@ t("24 oz is about 710 ml, and volumes read in ml or L", () => {
   assert.equal(dk.vol(330), "330 ml"); assert.equal(dk.vol(1290), "1.29 L");
 });
 
+const um = pick(page, ["iso", "addDays", "KEYS", "r1", "isDrink", "usualMeal"], { logsByDay: {}, fridge: () => [] });
+t("the usual meal: 3 like days makes a guess; nothing once it's logged", () => {
+  um.days = {}; um.dayEntries = d => um.days[d] || [];
+  const oats = n => ({ id: "e" + n, meal: "breakfast", name: "Oats", ref: "oats", kcal: 300 });
+  ["2026-11-30", "2026-12-01"].forEach((d, i) => um.days[d] = [oats(i)]);
+  assert.equal(um.usualMeal("breakfast", "2026-12-02"), null);
+  um.days["2026-11-27"] = [oats(9), oats(10)];
+  assert.equal(um.usualMeal("breakfast", "2026-12-02").entries[0].name, "Oats");
+  um.days["2026-12-02"] = [oats(5)];
+  assert.equal(um.usualMeal("breakfast", "2026-12-02"), null);
+});
+const rr = pick(page, ["esc", "fmt", "batchKcal", "placeOf", "resRow"], { leftIn: () => 2, dayLabel: x => x });
+t("cooked food with no nutrition shows instead of crashing the list", () => {
+  assert.match(rr.resRow({ id: "b", name: "Gyoza", cooked: "2026-12-01", portions: 2, per: null }, "batch"), /needs nutrition/);
+});
+
 console.log(failed ? `${failed} failed` : "all passed");
 process.exit(failed ? 1 : 0);
