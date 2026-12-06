@@ -475,7 +475,9 @@ const setSync = t => document.getElementById("sync").textContent = t;
 const dayEntries = d => ((logs[monthOf(d)] || {}).days || {})[d] || [];
 const allEntries = () => Object.values(logs).flatMap(m => Object.values(m.days || {}).flat());
 const totals = list => { const t = { kcal: 0, p: 0, c: 0, f: 0, fib: 0 }; MICROS.forEach(m => t[m[0]] = 0); list.forEach(e => { KEYS.forEach(k => t[k] += e[k] || 0); MICROS.forEach(m => t[m[0]] += (e.m && e.m[m[0]]) || 0); }); return t; };
-const leftIn = b => Math.max(0, b.portions - allEntries().filter(e => e.batch === b.id).reduce((a, e) => a + (e.portions || 1), 0));
+const leftIn = b => Math.max(0, Math.round((b.portions - allEntries().filter(e => e.batch === b.id).reduce((a, e) => a + (e.portions || 1), 0)) * 100) / 100);
+// a batch weighed in the Cookbook (the whole pot, or one portion): servings can be logged by the gram
+const batchGpp = b => b && b.totalG > 0 ? b.totalG / b.portions : b && b.g > 0 ? b.g : null;
 const placeOf = b => b.place === "freezer" ? "freezer" : "fridge";   // same rule as the Cookbook
 const cooked = () => (batches.items || []).filter(b => !b.gone && leftIn(b) > 0).sort((a, b) => a.cooked > b.cooked ? -1 : 1);
 
@@ -812,6 +814,7 @@ function makeEntry(food, amt, meal) {
   if (food.brand) e.brand = food.brand;
   if (food.src === "batch" || food.src === "recipe") {
     Object.assign(e, food.src === "batch" ? { kind: "batch", batch: food.id, recipe: food.recipe, portions: amt.portions } : { kind: "recipe", recipe: food.recipe, portions: amt.portions });
+    if (amt.bgrams) e.amount = Math.round(amt.bgrams) + " g";
     KEYS.forEach(k => e[k] = r1((food.per[k] || 0) * amt.portions));
   } else if (food.src === "quick") {
     Object.assign(e, { kind: "quick" }); KEYS.forEach(k => e[k] = r1(+food.per[k] || 0));
@@ -1108,7 +1111,7 @@ function amountPanel() {
   const e = makeEntry(f, a, sheet.meal);
   const presets = f.src === "batch" || f.src === "recipe" ? [] : [].concat(f.serving ? [[f.serving.label, f.serving.g]] : [], f.portions || [], [["100 g", 100]]).slice(0, 5);
   return `<div class="amount"><h3>${esc(f.name)}</h3><div class="src">${f.src === "recipe" ? "Cookbook recipe, " + esc(f.note) : f.src === "batch" ? "Cooked " + esc(dayLabel(f.cooked)) + ", " + leftIn(f) + " left" : f.brand ? esc(f.brand) : f.src === "usda" ? "USDA basic food" : f.src === "off" ? "Open Food Facts" : f.src === "pantry" ? "In your kitchen (label from Open Food Facts)" : f.ingredients ? "Your recipe, " + f.ingredients.length + " ingredients" : "My food"}</div>
-    <div class="amt-row">${f.src === "batch" || f.src === "recipe" ? `<input type="number" min="0.5" step="0.5" data-amt="portions" value="${a.portions}"> portion${a.portions === 1 ? "" : "s"}`
+    <div class="amt-row">${f.src === "batch" || f.src === "recipe" ? `<input type="number" min="0.05" step="0.5" data-amt="portions" value="${a.portions}"> portion${a.portions === 1 ? "" : "s"}${f.src === "batch" && batchGpp(f) ? ` <span class="note" style="margin:0">or</span> <input type="number" min="1" step="1" data-amt="bgrams" value="${a.bgrams || ""}" placeholder="${Math.round(batchGpp(f))}" style="width:76px"> g` : ""}`
       : `<input type="number" min="1" step="1" data-amt="grams" value="${Math.round(a.grams)}"> g${a.label ? ` <span class="note" style="margin:0">(${esc(a.label)})</span>` : ""}`}
       <select data-amt="meal">${MEALS.map(([k, l]) => `<option value="${k}"${sheet.meal === k ? " selected" : ""}>${l}</option>`).join("")}</select></div>
     ${presets.length ? `<div class="presets">${presets.map(([l, g]) => `<button data-preset="${g}" data-plabel="${esc(l)}">${esc(l)}${/\bg\b/.test(l) ? "" : " · " + g + " g"}</button>`).join("")}</div>` : ""}
@@ -1510,7 +1513,9 @@ document.addEventListener("input", e => {
   if (a && sheet && sheet.pick) {
     const k = a.dataset.amt;
     if (k === "grams") { sheet.amt.grams = Math.max(0, +a.value || 0); sheet.amt.label = ""; }
-    if (k === "portions") sheet.amt.portions = Math.max(0, +a.value || 0);
+    if (k === "portions") { sheet.amt.portions = Math.max(0, +a.value || 0); delete sheet.amt.bgrams; const bg = document.querySelector('[data-amt="bgrams"]'); if (bg) bg.value = ""; }
+    if (k === "bgrams") { const g = Math.max(0, +a.value || 0), gpp = batchGpp(sheet.pick);
+      if (g && gpp) { sheet.amt.bgrams = g; sheet.amt.portions = Math.round(g / gpp * 100) / 100; const pi = document.querySelector('[data-amt="portions"]'); if (pi) pi.value = sheet.amt.portions; } }
     const pv = document.querySelector(".preview"); if (pv) { const e2 = makeEntry(sheet.pick, sheet.amt, sheet.meal); pv.innerHTML = `<div>kcal<b>${fmt(e2.kcal)}</b></div><div style="color:var(--protein-t)">Protein<b>${fmt(e2.p)}</b></div><div style="color:var(--carbs-t)">Carbs<b>${fmt(e2.c)}</b></div><div style="color:var(--fat-t)">Fat<b>${fmt(e2.f)}</b></div><div style="color:var(--fibre-t)">Fibre<b>${r1(e2.fib)}</b></div>`; }
   }
 });
